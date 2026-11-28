@@ -83,8 +83,8 @@ class Report extends CI_Controller {
 		$type = isset($body['type']) ? strtolower($body['type']) : 'view';
 
 		if ($type === 'excel' || $type === 'pdf') {
-			$headers = array('No', 'No Nota', 'Tanggal', 'Jam Mulai', 'Jam Selesai', 'Member', 'Kasir', 'Pembayaran', 'Promo', 'Sub Total', 'Diskon', 'Pajak', 'Total', 'Status', 'Diubah Pembayaran Oleh');
-			$number_columns = array(9, 10, 11, 12);
+			$headers = array('No', 'No Nota', 'Tanggal', 'Jam Mulai', 'Jam Selesai', 'Meja', 'Member', 'Kasir', 'Pembayaran', 'Promo', 'Sub Total', 'Diskon', 'Pajak', 'Total', 'Status', 'Diubah Pembayaran Oleh');
+			$number_columns = array(10, 11, 12, 13);
 			$rows = array();
 			$no = 1;
 			foreach ($report['data'] as $row) {
@@ -105,12 +105,16 @@ class Report extends CI_Controller {
 					? $row['payment_edited_by'] . ' (' . $row['payment_edited_at'] . ')'
 					: '-';
 
+				$meja_display = 'Meja ' . str_pad($row['table'], 2, '0', STR_PAD_LEFT)
+					. (!empty($row['table_category']) ? ' (' . $row['table_category'] . ')' : '');
+
 				$rows[] = array(
 					$no++,
 					$row['inv'],
 					$row['date'],
 					$row['start_time'],
 					$row['end_time'],
+					$meja_display,
 					$row['member_name'] ?: '-',
 					$row['kasir_name'] ?: '-',
 					$row['payment_name'] ?: '-',
@@ -127,12 +131,12 @@ class Report extends CI_Controller {
 			$summary = $report['summary'];
 			$footer = array(
 				'label' => 'TOTAL (' . $summary['jumlah_nota'] . ' Nota)',
-				'label_colspan' => 9,
+				'label_colspan' => 10,
 				'values' => array(
-					9 => $summary['total_sub_total'],
-					10 => $summary['total_discount'],
-					11 => $summary['total_tax'],
-					12 => $summary['total_bill'],
+					10 => $summary['total_sub_total'],
+					11 => $summary['total_discount'],
+					12 => $summary['total_tax'],
+					13 => $summary['total_bill'],
 				),
 			);
 
@@ -504,11 +508,11 @@ class Report extends CI_Controller {
 		// kolom header nota (No Nota s/d Diubah Pembayaran Oleh) di-merge vertikal sekali per nota, ditaruh berurutan
 		// di sebelah KIRI; kolom detail item (No, Produk, Qty, Harga, Sub Total) satu baris per item, berurutan di
 		// sebelah KANAN header
-		$headers = array('No Nota', 'Tanggal', 'Member', 'Kasir', 'Pembayaran', 'Sub Total', 'Diskon', 'Pajak', 'Total', 'Status', 'Dibatalkan Oleh', 'Diubah Pembayaran Oleh', 'No', 'Produk', 'Qty', 'Harga Satuan', 'Sub Total');
+		$headers = array('No Nota', 'Tanggal', 'Meja', 'Member', 'Kasir', 'Pembayaran', 'Sub Total', 'Diskon', 'Pajak', 'Total', 'Status', 'Dibatalkan Oleh', 'Diubah Pembayaran Oleh', 'No', 'Produk', 'Qty', 'Harga Satuan', 'Sub Total');
 		$col_count = count($headers);
 		$last_col = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($col_count);
-		$header_last_col = 'L'; // No Nota..Diubah Pembayaran Oleh (12 kolom pertama)
-		$detail_first_col = 'M'; // No..Sub Total (5 kolom terakhir)
+		$header_last_col = 'M'; // No Nota..Diubah Pembayaran Oleh (13 kolom pertama)
+		$detail_first_col = 'N'; // No..Sub Total (5 kolom terakhir)
 
 		$sheet->setCellValue('A1', $title);
 		$sheet->mergeCells('A1:' . $last_col . '1');
@@ -537,42 +541,49 @@ class Report extends CI_Controller {
 			$start_row = $r;
 			$end_row = $r + $span - 1;
 
-			// header nota: No Nota, Tanggal, Member, Kasir, Pembayaran, Sub Total, Diskon, Pajak, Total, Status
+			// header nota: No Nota, Tanggal, Meja, Member, Kasir, Pembayaran, Sub Total, Diskon, Pajak, Total, Status
 			// ditulis 1x (merge vertikal ke bawah sepanjang baris item), semua kolom berurutan di sebelah kiri
+			$meja_display = $trx['table'] !== null
+				? 'Meja ' . str_pad($trx['table'], 2, '0', STR_PAD_LEFT) . (!empty($trx['table_category']) ? ' (' . $trx['table_category'] . ')' : '')
+				: '-';
+
 			$sheet->setCellValue('A' . $start_row, $trx['inv']);
 			$sheet->setCellValue('B' . $start_row, $trx['date'] . ' ' . date('H:i', strtotime($trx['time'])));
-			$sheet->setCellValue('C' . $start_row, $trx['member_name'] ?: '-');
-			$sheet->setCellValue('D' . $start_row, $trx['kasir_name'] ?: '-');
-			$sheet->setCellValue('E' . $start_row, $trx['payment_name'] ?: '-');
-			$sheet->setCellValue('F' . $start_row, $trx['sub_total']);
-			$sheet->setCellValue('G' . $start_row, $trx['discount']);
-			$sheet->setCellValue('H' . $start_row, $trx['tax']);
-			$sheet->setCellValue('I' . $start_row, $trx['total_bill']);
-			$sheet->setCellValue('J' . $start_row, $trx['status']);
-			$sheet->setCellValue('K' . $start_row, $trx['cancelled_by'] ?: '-');
-			$sheet->setCellValue('L' . $start_row, !empty($trx['payment_edited_by'])
+			$sheet->setCellValue('C' . $start_row, $meja_display);
+			$sheet->setCellValue('D' . $start_row, $trx['member_name'] ?: '-');
+			$sheet->setCellValue('E' . $start_row, $trx['kasir_name'] ?: '-');
+			$sheet->setCellValue('F' . $start_row, $trx['payment_name'] ?: '-');
+			$sheet->setCellValue('G' . $start_row, $trx['sub_total']);
+			$sheet->setCellValue('H' . $start_row, $trx['discount']);
+			$sheet->setCellValue('I' . $start_row, $trx['tax']);
+			$sheet->setCellValue('J' . $start_row, $trx['total_bill']);
+			$sheet->setCellValue('K' . $start_row, $trx['status']);
+			$sheet->setCellValue('L' . $start_row, $trx['cancelled_by'] ?: '-');
+			$sheet->setCellValue('M' . $start_row, !empty($trx['payment_edited_by'])
 				? $trx['payment_edited_by'] . ' (' . $trx['payment_edited_at'] . ')'
 				: '-');
 
 			if (empty($items)) {
-				$sheet->setCellValue('N' . $start_row, '-');
-				$sheet->mergeCells('N' . $start_row . ':Q' . $start_row);
-				$sheet->getStyle('N' . $start_row)->getAlignment()->setHorizontal('center');
+				$sheet->setCellValue('O' . $start_row, '-');
+				$sheet->mergeCells('O' . $start_row . ':R' . $start_row);
+				$sheet->getStyle('O' . $start_row)->getAlignment()->setHorizontal('center');
 			} else {
 				$row_cursor = $start_row;
 				$no = 1;
 				foreach ($items as $item) {
-					$sheet->setCellValue('M' . $row_cursor, $no++);
-					$sheet->setCellValue('N' . $row_cursor, $item['product_name']);
-					$sheet->setCellValue('O' . $row_cursor, $item['qty']);
-					$sheet->setCellValue('P' . $row_cursor, $item['price']);
-					$sheet->setCellValue('Q' . $row_cursor, $item['sub_total']);
+					$item_display = $item['product_name'] . (!empty($item['promo_cafe_name']) ? ' [Promo: ' . $item['promo_cafe_name'] . ']' : '');
+
+					$sheet->setCellValue('N' . $row_cursor, $no++);
+					$sheet->setCellValue('O' . $row_cursor, $item_display);
+					$sheet->setCellValue('P' . $row_cursor, $item['qty']);
+					$sheet->setCellValue('Q' . $row_cursor, $item['price']);
+					$sheet->setCellValue('R' . $row_cursor, $item['sub_total']);
 					$row_cursor++;
 				}
 			}
 
 			if ($end_row > $start_row) {
-				foreach (array('A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L') as $col) {
+				foreach (array('A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M') as $col) {
 					$sheet->mergeCells($col . $start_row . ':' . $col . $end_row);
 				}
 			}
@@ -599,12 +610,12 @@ class Report extends CI_Controller {
 
 		$summary = $report['summary'];
 		$sheet->setCellValue('A' . $r, 'TOTAL KESELURUHAN (' . $summary['jumlah_nota'] . ' Nota)');
-		$sheet->mergeCells('A' . $r . ':E' . $r);
-		$sheet->setCellValue('F' . $r, $summary['total_sub_total']);
-		$sheet->setCellValue('G' . $r, $summary['total_discount']);
-		$sheet->setCellValue('H' . $r, $summary['total_tax']);
-		$sheet->setCellValue('I' . $r, $summary['total_bill']);
-		$sheet->mergeCells('K' . $r . ':' . $last_col . $r);
+		$sheet->mergeCells('A' . $r . ':F' . $r);
+		$sheet->setCellValue('G' . $r, $summary['total_sub_total']);
+		$sheet->setCellValue('H' . $r, $summary['total_discount']);
+		$sheet->setCellValue('I' . $r, $summary['total_tax']);
+		$sheet->setCellValue('J' . $r, $summary['total_bill']);
+		$sheet->mergeCells('L' . $r . ':' . $last_col . $r);
 		$footer_style = $sheet->getStyle('A' . $r . ':' . $last_col . $r);
 		$footer_style->getFont()->setBold(true);
 		$footer_style->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB(self::THEME_TOTAL_BG);
@@ -614,17 +625,17 @@ class Report extends CI_Controller {
 		$last_row = $r;
 		$sheet->getStyle('A' . $header_row . ':' . $last_col . $last_row)->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN)->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color('BFBFBF'));
 
-		$sheet->getStyle('F' . ($header_row + 1) . ':I' . $last_row)->getNumberFormat()->setFormatCode('#,##0');
+		$sheet->getStyle('G' . ($header_row + 1) . ':J' . $last_row)->getNumberFormat()->setFormatCode('#,##0');
 		if ($last_item_row >= $header_row + 1) {
-			$sheet->getStyle('O' . ($header_row + 1) . ':Q' . $last_item_row)->getNumberFormat()->setFormatCode('#,##0');
+			$sheet->getStyle('P' . ($header_row + 1) . ':R' . $last_item_row)->getNumberFormat()->setFormatCode('#,##0');
 		}
 
 		for ($i = 1; $i <= $col_count; $i++) {
 			$col = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($i);
 			$sheet->getColumnDimension($col)->setAutoSize(true);
 		}
-		$sheet->getColumnDimension('L')->setWidth(30);
-		$sheet->getColumnDimension('N')->setWidth(30);
+		$sheet->getColumnDimension('M')->setWidth(30);
+		$sheet->getColumnDimension('O')->setWidth(30);
 
 		$sheet->freezePane('A' . ($header_row + 1));
 
@@ -643,7 +654,7 @@ class Report extends CI_Controller {
 		// kolom header nota (No Nota s/d Diubah Pembayaran Oleh) pakai rowspan, ditulis 1x per nota, berurutan
 		// di sebelah KIRI; kolom detail item (No, Produk, Qty, Harga, Sub Total) satu baris per item, berurutan
 		// di sebelah KANAN header
-		$headers = array('No Nota', 'Tanggal', 'Member', 'Kasir', 'Pembayaran', 'Sub Total', 'Diskon', 'Pajak', 'Total', 'Status', 'Dibatalkan Oleh', 'Diubah Pembayaran Oleh', 'No', 'Produk', 'Qty', 'Harga Satuan', 'Sub Total');
+		$headers = array('No Nota', 'Tanggal', 'Meja', 'Member', 'Kasir', 'Pembayaran', 'Sub Total', 'Diskon', 'Pajak', 'Total', 'Status', 'Dibatalkan Oleh', 'Diubah Pembayaran Oleh', 'No', 'Produk', 'Qty', 'Harga Satuan', 'Sub Total');
 		$col_count = count($headers);
 
 		$html = '<html><head><meta charset="utf-8"><style>' . $this->_pdf_base_style() . '</style></head><body>';
@@ -664,8 +675,13 @@ class Report extends CI_Controller {
 			$span = max(1, count($items));
 			$row_class = $zebra ? 'zebra' : '';
 
+			$meja_display = $trx['table'] !== null
+				? 'Meja ' . str_pad($trx['table'], 2, '0', STR_PAD_LEFT) . (!empty($trx['table_category']) ? ' (' . $trx['table_category'] . ')' : '')
+				: '-';
+
 			$header_cells = '<td class="grp" rowspan="' . $span . '">' . htmlspecialchars($trx['inv']) . '</td>'
 				. '<td class="grp" rowspan="' . $span . '">' . htmlspecialchars($trx['date'] . ' ' . date('H:i', strtotime($trx['time']))) . '</td>'
+				. '<td class="grp" rowspan="' . $span . '">' . htmlspecialchars($meja_display) . '</td>'
 				. '<td class="grp" rowspan="' . $span . '">' . htmlspecialchars($trx['member_name'] ?: '-') . '</td>'
 				. '<td class="grp" rowspan="' . $span . '">' . htmlspecialchars($trx['kasir_name'] ?: '-') . '</td>'
 				. '<td class="grp" rowspan="' . $span . '">' . htmlspecialchars($trx['payment_name'] ?: '-') . '</td>'
@@ -685,8 +701,10 @@ class Report extends CI_Controller {
 				foreach ($items as $idx => $item) {
 					$html .= '<tr class="' . $row_class . '">';
 					if ($idx === 0) $html .= $header_cells;
+					$item_display = $item['product_name'] . (!empty($item['promo_cafe_name']) ? ' [Promo: ' . $item['promo_cafe_name'] . ']' : '');
+
 					$html .= '<td class="center">' . ($no++) . '</td>';
-					$html .= '<td>' . htmlspecialchars($item['product_name']) . '</td>';
+					$html .= '<td>' . htmlspecialchars($item_display) . '</td>';
 					$html .= '<td class="center">' . $item['qty'] . '</td>';
 					$html .= '<td class="num">' . number_format($item['price'], 0, ',', '.') . '</td>';
 					$html .= '<td class="num">' . number_format($item['sub_total'], 0, ',', '.') . '</td>';
@@ -698,15 +716,14 @@ class Report extends CI_Controller {
 
 		$summary = $report['summary'];
 		$html .= '</tbody><tfoot><tr class="total">';
-		$html .= '<td colspan="5" style="text-align:right;">TOTAL KESELURUHAN (' . $summary['jumlah_nota'] . ' Nota)</td>';
+		$html .= '<td colspan="6" style="text-align:right;">TOTAL KESELURUHAN (' . $summary['jumlah_nota'] . ' Nota)</td>';
 		$html .= '<td class="num">Rp' . number_format($summary['total_sub_total'], 0, ',', '.') . '</td>';
 		$html .= '<td class="num">Rp' . number_format($summary['total_discount'], 0, ',', '.') . '</td>';
 		$html .= '<td class="num">Rp' . number_format($summary['total_tax'], 0, ',', '.') . '</td>';
 		$html .= '<td class="num">Rp' . number_format($summary['total_bill'], 0, ',', '.') . '</td>';
-		// sisa kolom setelah label(5) + 4 nominal = col_count - 9 (Status, Dibatalkan Oleh, Diubah
-		// Pembayaran Oleh, No, Produk, Qty, Harga Satuan, Sub Total) - sebelumnya nilainya salah
-		// (selalu 5, tidak ikut menyesuaikan jumlah kolom), diperbaiki sekalian di sini
-		$html .= '<td colspan="' . ($col_count - 9) . '"></td>';
+		// sisa kolom setelah label(6) + 4 nominal = col_count - 10 (Status, Dibatalkan Oleh, Diubah
+		// Pembayaran Oleh, No, Produk, Qty, Harga Satuan, Sub Total)
+		$html .= '<td colspan="' . ($col_count - 10) . '"></td>';
 		$html .= '</tr></tfoot>';
 		$html .= '</table></body></html>';
 

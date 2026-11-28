@@ -466,6 +466,153 @@ class master_model extends CI_Model {
         return $this->db->count_all_results('table_active') > 0;
     }
 
+    /**
+     * Cafe Promo - beda dari ms_promo (billing): satu promo cafe menempel ke satu/lebih
+     * produk (ms_promo_cafe_product) sekaligus, dan tipe/value-nya langsung menentukan
+     * HARGA JUAL produk itu (bukan diskon dari total transaksi). Dipakai Master_model::
+     * get_product_list() (harga tampil) dan Cafe_model::save_transaction_cafe() (harga
+     * dipakai saat checkout, dihitung ulang di server - lihat get_cafe_promo_price_map()).
+     */
+    private function map_promo_cafe($row, $product_ids) {
+        return array(
+            'id' => (int) $row->ms_promo_cafe_id,
+            'name' => $row->ms_promo_cafe_name,
+            'tipe' => $row->ms_promo_cafe_tipe,
+            'value' => (int) $row->ms_promo_cafe_value,
+            'product_ids' => $product_ids,
+        );
+    }
+
+    private function get_promo_cafe_product_ids($promo_cafe_id) {
+        $this->db->select('product_id');
+        $this->db->where('ms_promo_cafe_id', $promo_cafe_id);
+        $this->db->order_by('ms_promo_cafe_product_id', 'ASC');
+        $rows = $this->db->get('ms_promo_cafe_product')->result();
+        return array_map(function ($r) { return (int) $r->product_id; }, $rows);
+    }
+
+    public function get_promo_cafe_list($page = 1, $per_page = 20) {
+        $page = max(1, (int) $page);
+        $per_page = max(1, (int) $per_page);
+        $offset = ($page - 1) * $per_page;
+
+        $this->db->where('ms_promo_cafe_active', 'Y');
+        $total_items = (int) $this->db->count_all_results('ms_promo_cafe');
+        $total_pages = $total_items > 0 ? (int) ceil($total_items / $per_page) : 0;
+
+        $this->db->where('ms_promo_cafe_active', 'Y');
+        $this->db->order_by('ms_promo_cafe_id', 'ASC');
+        $this->db->limit($per_page, $offset);
+        $query = $this->db->get('ms_promo_cafe');
+
+        $data = array();
+        foreach ($query->result() as $row) {
+            $data[] = $this->map_promo_cafe($row, $this->get_promo_cafe_product_ids($row->ms_promo_cafe_id));
+        }
+
+        return array(
+            'data' => $data,
+            'pagination' => array(
+                'current_page' => $page,
+                'per_page' => $per_page,
+                'total_items' => $total_items,
+                'total_pages' => $total_pages,
+                'has_next_page' => $page < $total_pages,
+                'has_prev_page' => $page > 1,
+            ),
+        );
+    }
+
+    // daftar promo cafe TANPA paginasi - dipakai dropdown "Pilih Promo" di CafePaymentDialog (Flutter)
+    // supaya kasir bisa memilih dari semua promo cafe aktif sekaligus, sama pola dengan
+    // get_promo_list_no_pagging() untuk promo billing.
+    public function get_promo_cafe_list_no_pagging() {
+        $this->db->where('ms_promo_cafe_active', 'Y');
+        $this->db->order_by('ms_promo_cafe_id', 'ASC');
+        $query = $this->db->get('ms_promo_cafe');
+
+        $data = array();
+        foreach ($query->result() as $row) {
+            $data[] = $this->map_promo_cafe($row, $this->get_promo_cafe_product_ids($row->ms_promo_cafe_id));
+        }
+        return $data;
+    }
+
+    public function get_promo_cafe_by_id($promo_cafe_id) {
+        $this->db->where('ms_promo_cafe_id', $promo_cafe_id);
+        return $this->db->get('ms_promo_cafe')->row();
+    }
+
+    // product_id yang sudah dipakai promo cafe AKTIF lain (dikecualikan promo_cafe_id ini sendiri
+    // kalau sedang edit) - satu produk cuma boleh ada di satu promo cafe aktif supaya harga efektifnya
+    // tidak ambigu. Return array product_id yang bentrok (kosong = aman).
+    public function get_products_already_in_other_promo_cafe($product_ids, $exclude_promo_cafe_id = null) {
+        if (empty($product_ids)) return array();
+        $this->db->select('pcp.product_id', false);
+        $this->db->from('ms_promo_cafe_product pcp');
+        $this->db->join('ms_promo_cafe pc', 'pc.ms_promo_cafe_id = pcp.ms_promo_cafe_id');
+        $this->db->where('pc.ms_promo_cafe_active', 'Y');
+        $this->db->where_in('pcp.product_id', $product_ids);
+        if ($exclude_promo_cafe_id) $this->db->where('pcp.ms_promo_cafe_id !=', $exclude_promo_cafe_id);
+        $rows = $this->db->get()->result();
+        return array_map(function ($r) { return (int) $r->product_id; }, $rows);
+    }
+
+    public function add_promo_cafe($name, $tipe, $value, $product_ids) {
+        $this->db->trans_start();
+        $this->db->insert('ms_promo_cafe', array(
+            'ms_promo_cafe_name' => $name,
+            'ms_promo_cafe_tipe' => $tipe,
+            'ms_promo_cafe_value' => $value,
+            'ms_promo_cafe_active' => 'Y',
+        ));
+        $promo_cafe_id = $this->db->insert_id();
+        foreach ($product_ids as $pid) {
+            $this->db->insert('ms_promo_cafe_product', array(
+                'ms_promo_cafe_id' => $promo_cafe_id,
+                'product_id' => (int) $pid,
+            ));
+        }
+        $this->db->trans_complete();
+        return $this->db->trans_status() ? $promo_cafe_id : false;
+    }
+
+    public function edit_promo_cafe($promo_cafe_id, $data, $product_ids = null) {
+        if (!$this->get_promo_cafe_by_id($promo_cafe_id)) return false;
+
+        $this->db->trans_start();
+        if (!empty($data)) {
+            $this->db->where('ms_promo_cafe_id', $promo_cafe_id);
+            $this->db->update('ms_promo_cafe', $data);
+        }
+        // product_ids dikirim = full replace daftar produk promo ini (bukan tambah/kurang parsial)
+        if ($product_ids !== null) {
+            $this->db->where('ms_promo_cafe_id', $promo_cafe_id);
+            $this->db->delete('ms_promo_cafe_product');
+            foreach ($product_ids as $pid) {
+                $this->db->insert('ms_promo_cafe_product', array(
+                    'ms_promo_cafe_id' => $promo_cafe_id,
+                    'product_id' => (int) $pid,
+                ));
+            }
+        }
+        $this->db->trans_complete();
+        return $this->db->trans_status();
+    }
+
+    public function delete_promo_cafe($promo_cafe_id) {
+        if (!$this->get_promo_cafe_by_id($promo_cafe_id)) return false;
+        $this->db->where('ms_promo_cafe_id', $promo_cafe_id);
+        return $this->db->update('ms_promo_cafe', array('ms_promo_cafe_active' => 'N'));
+    }
+
+    public function is_promo_cafe_name_exists($name, $exclude_id = null) {
+        $this->db->where('ms_promo_cafe_name', $name);
+        $this->db->where('ms_promo_cafe_active', 'Y');
+        if ($exclude_id) $this->db->where('ms_promo_cafe_id !=', $exclude_id);
+        return $this->db->count_all_results('ms_promo_cafe') > 0;
+    }
+
     public function get_category_list($page = 1, $per_page = 20) {
         $page = max(1, (int) $page);
         $per_page = max(1, (int) $per_page);

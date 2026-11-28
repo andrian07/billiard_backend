@@ -40,6 +40,9 @@ class Cafe extends CI_Controller {
 		$customer_id = !empty($body['customer_id']) ? (int) $body['customer_id'] : 0;
 		$customer_name = isset($body['customer_name']) ? trim($body['customer_name']) : '';
 		$promo_id = !empty($body['promo_id']) ? (int) $body['promo_id'] : 0;
+		// promo cafe yang dipilih kasir di dropdown "Pilih Promo" saat bayar (beda dari promo_id di
+		// atas, yang tidak dipakai untuk harga) - lihat Cafe_model::save_transaction_cafe()
+		$promo_cafe_id = !empty($body['promo_cafe_id']) ? (int) $body['promo_cafe_id'] : 0;
 		$payment_id = !empty($body['payment_id']) ? (int) $body['payment_id'] : 0;
 		$table = !empty($body['table']) ? (int) $body['table'] : 0;
 		$tax = isset($body['tax']) ? (int) $body['tax'] : 0;
@@ -102,6 +105,7 @@ class Cafe extends CI_Controller {
 			'customer_id' => $customer_id,
 			'customer_name' => $customer_name,
 			'promo_id' => $promo_id,
+			'promo_cafe_id' => $promo_cafe_id,
 			'payment_id' => $payment_id,
 			'table' => $table,
 			'tax' => $tax,

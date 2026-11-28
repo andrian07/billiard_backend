@@ -57,6 +57,7 @@ class billing_model extends CI_Model {
             'tax' => (int) $row->transaction_tax,
             'total_bill' => (int) $row->transaction_total_bill,
             'table' => (int) $row->transaction_table,
+            'table_category' => isset($row->transaction_table_category) ? $row->transaction_table_category : null,
             'status' => $row->transaction_status,
             'cancelled_by' => $row->transaction_cancelled_by,
             'cancelled_at' => $row->transaction_cancelled_at,
@@ -235,7 +236,8 @@ class billing_model extends CI_Model {
     }
 
     private function get_business_day_range() {
-        // hari operasional: 06:00 hari ini s/d 05:59:59 besok pagi dianggap 1 hari.
+        // hari operasional: 06:00 hari ini s/d 05:59:59 besok pagi dianggap 1 hari (jam buka venue
+        // 06:00 - 04:00 keesokan harinya, cutoff-nya dipakai jam buka).
         // sebelum jam 06:00 masih dihitung business_date kemarin, jam 06:00 ke atas baru hari berikutnya
         $cutoff_hour = 6;
         $now = time();
@@ -247,7 +249,7 @@ class billing_model extends CI_Model {
         }
 
         $start = $business_date . sprintf(' %02d:00:00', $cutoff_hour);
-        $end = date('Y-m-d', strtotime($start . ' +1 day')) . ' 05:59:59';
+        $end = date('Y-m-d', strtotime($start . ' +1 day')) . sprintf(' %02d:59:59', $cutoff_hour - 1);
 
         return array('business_date' => $business_date, 'start' => $start, 'end' => $end);
     }
@@ -533,6 +535,19 @@ class billing_model extends CI_Model {
         return 0;
     }
 
+    // nama kategori meja (mis. "Smoking") DI-SNAPSHOT ke kolom transaction_table_category saat
+    // transaksi dibuat, bukan disimpan sebagai referensi ke category_meja - supaya riwayat transaksi
+    // tetap menunjukkan kategori yang berlaku SAAT itu, walau meja dipindah kategori atau kategori
+    // di-rename belakangan (lihat map_transaction() & get_billing_report() yang membaca kolom ini).
+    private function get_table_category_name($table_id) {
+        $this->db->select('category_meja_name', false);
+        $this->db->from('table_active t');
+        $this->db->join('category_meja c', 'c.category_meja_id = t.table_category', 'left');
+        $this->db->where('t.table_id', $table_id);
+        $row = $this->db->get()->row();
+        return $row ? $row->category_meja_name : null;
+    }
+
     public function add_transaction($data) {
         $this->db->trans_start();
 
@@ -552,6 +567,7 @@ class billing_model extends CI_Model {
             'transaction_tax' => $data['tax'],
             'transaction_total_bill' => $data['total_bill'],
             'transaction_table' => $data['table'],
+            'transaction_table_category' => $this->get_table_category_name($data['table']),
             'transaction_status' => 'Done',
             'transaction_type' => !empty($data['payment_type']) ? $data['payment_type'] : 'Normal',
             'created_by' => $data['created_by'],
@@ -569,7 +585,12 @@ class billing_model extends CI_Model {
             array('transaction_id' => $transaction_id),
             $insert
         ));
-        return $transaction_id;
+        // dikembalikan sebagai array (bukan cuma id) supaya caller (Billing::payment()) bisa
+        // meneruskan transaction_inv yang ASLI ke Flutter - sebelumnya FE mengarang nomor invoice-nya
+        // sendiri (InvoiceRepository._buildInvoiceNumber, cuma counter lokal di memori) yang tidak
+        // sinkron sama sekali dengan yang tersimpan di database, jadi nota yang baru dicetak bisa
+        // beda nomor dengan yang muncul kalau nanti di-reprint dari daftar transaksi.
+        return array('id' => $transaction_id, 'inv' => $insert['transaction_inv']);
     }
 
     public function cancel_table($table_id, $created_by, $paid_by, $branch = 1) {
@@ -593,6 +614,7 @@ class billing_model extends CI_Model {
             'transaction_tax' => 0,
             'transaction_total_bill' => 0,
             'transaction_table' => $table_id,
+            'transaction_table_category' => $this->get_table_category_name($table_id),
             'transaction_status' => 'cancel',
             'created_by' => $created_by,
             'paid_by' => $paid_by,
@@ -787,17 +809,15 @@ class billing_model extends CI_Model {
         $total_tax = 0;
 
         // dibatasi minimal 0 supaya diskon yang lebih besar dari tagihannya (mis. promo di atas 100%) tidak
-        // membuat total tagihan minus
-        $raw_total = max(0, $total_billing - $total_promo + $total_tax);
-        // dibulatkan ke atas ke kelipatan 500 (sisa 1-499 -> 500, sisa 501-999 -> 1000), selisihnya dikembalikan sebagai total_pembulatan
-        $total_transaksi = (int) (ceil($raw_total / 500) * 500);
-        $total_pembulatan = $total_transaksi - $raw_total;
+        // membuat total tagihan minus. Tidak ada pembulatan - total_transaksi persis subtotal - diskon + pajak.
+        // total_pembulatan tetap dikirim (selalu 0) supaya payload-nya tidak berubah bentuk untuk FE.
+        $total_transaksi = max(0, $total_billing - $total_promo + $total_tax);
 
         return array(
             'total_billing' => $total_billing,
             'total_promo' => $total_promo,
             'total_tax' => $total_tax,
-            'total_pembulatan' => $total_pembulatan,
+            'total_pembulatan' => 0,
             'total_transaksi' => $total_transaksi,
             'promo_rejected_reason' => $promo_rejected_reason,
         );

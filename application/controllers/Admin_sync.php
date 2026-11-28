@@ -72,6 +72,68 @@ class Admin_sync extends CI_Controller {
         echo json_encode(['code' => 200, 'result' => 'Resync selesai dikirim', 'summary' => $summary]);
     }
 
+    // Daftar item yang gagal sinkron ke onlinereport & masih menunggu di antrian retry - dipakai
+    // halaman "Sync Online" di left menu Flutter. body: { user_id: <owner user_id> }
+    public function sync_queue_list()
+    {
+        $body = $this->_post_body();
+        if ($body === null) return;
+
+        if (!$this->_require_owner($body)) return;
+
+        $this->db->order_by('id', 'ASC');
+        $rows = $this->db->get('online_report_sync_queue')->result();
+
+        $data = array();
+        foreach ($rows as $row) {
+            $data[] = array(
+                'id' => (int) $row->id,
+                'table_name' => $row->table_name,
+                'action' => $row->action,
+                'record_id' => $row->record_id,
+                'attempts' => (int) $row->attempts,
+                'last_error' => $row->last_error,
+                'created_at' => $row->created_at,
+            );
+        }
+
+        echo json_encode(['code' => 200, 'result' => $data]);
+    }
+
+    // Coba kirim ulang SATU item antrian (dipanggil satu-per-satu oleh Flutter saat tombol "Update
+    // Semua" ditekan, supaya progress per-item bisa ditampilkan). body: { user_id, queue_id }
+    public function retry_queue_item()
+    {
+        $body = $this->_post_body();
+        if ($body === null) return;
+
+        if (!$this->_require_owner($body)) return;
+
+        $queue_id = isset($body['queue_id']) ? (int) $body['queue_id'] : 0;
+        if ($queue_id <= 0) {
+            echo json_encode(['code' => 0, 'result' => 'queue_id wajib diisi']);
+            return;
+        }
+
+        $result = $this->online_report->retry_queue_item($queue_id);
+        if ($result === null) {
+            echo json_encode(['code' => 0, 'result' => 'Item antrian tidak ditemukan (mungkin sudah diproses)']);
+            return;
+        }
+
+        echo json_encode(['code' => 200, 'result' => $result]);
+    }
+
+    private function _require_owner($body)
+    {
+        $user_id = isset($body['user_id']) ? (int) $body['user_id'] : 0;
+        if ($user_id <= 0 || !$this->master_model->is_owner($user_id)) {
+            echo json_encode(['code' => 0, 'result' => 'Hanya akun owner yang dapat mengakses sinkronisasi']);
+            return false;
+        }
+        return true;
+    }
+
     private function _post_body()
     {
         if ($this->input->method() !== 'post') {

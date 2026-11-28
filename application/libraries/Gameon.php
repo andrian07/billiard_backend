@@ -21,6 +21,11 @@ class Gameon {
     // return array('success' => bool, 'http_code' => int, 'code' => int|null, 'result' => mixed, 'error' => string|null)
     private function request($path, $body = null)
     {
+        // gameon_base_url kosong = sync gameon dimatikan, jangan coba request sama sekali
+        if ($this->base_url() === '') {
+            return array('success' => false, 'http_code' => 0, 'code' => null, 'result' => null, 'error' => 'gameon belum dikonfigurasi (gameon_base_url kosong)');
+        }
+
         $url = $this->base_url() . '/index.php/api/' . $path;
 
         $headers = array();

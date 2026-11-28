@@ -6,6 +6,52 @@ class cafe_model extends CI_Model {
         parent::__construct();
     }
 
+    // map product_id => harga efektif untuk SATU promo cafe yang secara eksplisit dipilih kasir di
+    // dialog pembayaran ("Pilih Promo") - bukan lagi otomatis untuk semua produk yang punya promo
+    // aktif. $promo_cafe_id kosong/0 = tidak ada promo dipilih, map kosong (harga normal semua).
+    // Dipakai save_transaction_cafe() supaya harga yang DIBAYAR benar-benar mengikuti promo yang
+    // dipilih & harga produk SAAT INI, bukan cuma yang ditampilkan/dihitung di client.
+    // return: product_id => array('price' => effective price, 'promo_cafe_id' => .., 'promo_cafe_name' => ..)
+    private function get_cafe_promo_price_map($promo_cafe_id) {
+        if (empty($promo_cafe_id)) return array();
+
+        $this->db->select('pcp.product_id, p.product_price, pc.ms_promo_cafe_id, pc.ms_promo_cafe_name, pc.ms_promo_cafe_tipe, pc.ms_promo_cafe_value', false);
+        $this->db->from('ms_promo_cafe_product pcp');
+        $this->db->join('ms_promo_cafe pc', 'pc.ms_promo_cafe_id = pcp.ms_promo_cafe_id');
+        $this->db->join('ms_product p', 'p.product_id = pcp.product_id');
+        $this->db->where('pc.ms_promo_cafe_active', 'Y');
+        $this->db->where('pc.ms_promo_cafe_id', $promo_cafe_id);
+        $rows = $this->db->get()->result();
+
+        $map = array();
+        foreach ($rows as $row) {
+            $original_price = (int) $row->product_price;
+            if ($row->ms_promo_cafe_tipe === 'Fix') {
+                $effective_price = (int) $row->ms_promo_cafe_value;
+            } else {
+                $effective_price = (int) round($original_price * (100 - (int) $row->ms_promo_cafe_value) / 100);
+            }
+            $map[(int) $row->product_id] = array(
+                'price' => max(0, $effective_price),
+                'promo_cafe_id' => (int) $row->ms_promo_cafe_id,
+                'promo_cafe_name' => $row->ms_promo_cafe_name,
+            );
+        }
+        return $map;
+    }
+
+    // sama seperti Billing_model::get_table_category_name() - di-snapshot ke kolom
+    // transaction_cafe_table_category saat transaksi dibuat, bukan referensi ke category_meja.
+    private function get_table_category_name($table_id) {
+        if (empty($table_id)) return null;
+        $this->db->select('category_meja_name', false);
+        $this->db->from('table_active t');
+        $this->db->join('category_meja c', 'c.category_meja_id = t.table_category', 'left');
+        $this->db->where('t.table_id', $table_id);
+        $row = $this->db->get()->row();
+        return $row ? $row->category_meja_name : null;
+    }
+
     private function generate_transaction_cafe_inv() {
         // format: INV/CFE/DD/MM00001, sequence 00001-99999 lalu diulang lagi dari 00001
         $total = $this->db->count_all_results('transaction_cafe');
@@ -14,16 +60,41 @@ class cafe_model extends CI_Model {
         return 'INV/CFE/' . date('d') . '/' . date('m') . $seq;
     }
 
-    private function map_transaction_cafe($row) {
+    // map transaction_cafe_id => "Promo A, Promo B" (nama promo cafe DISTINCT yang dipakai baris-baris
+    // item transaksi itu, urut abjad), dari kolom promo_cafe_name yang di-snapshot di
+    // transaction_cafe_detail saat checkout (lihat save_transaction_cafe()). null/tidak ada di map =
+    // transaksi itu tidak pakai promo cafe sama sekali.
+    private function get_promo_names_map($transaction_cafe_ids) {
+        if (empty($transaction_cafe_ids)) return array();
+
+        $this->db->select('transaction_cafe_id, promo_cafe_name', false);
+        $this->db->from('transaction_cafe_detail');
+        $this->db->where_in('transaction_cafe_id', $transaction_cafe_ids);
+        $this->db->where('promo_cafe_name IS NOT NULL', null, false);
+        $this->db->group_by('transaction_cafe_id, promo_cafe_name');
+        $this->db->order_by('promo_cafe_name', 'ASC');
+        $rows = $this->db->get()->result();
+
+        $map = array();
+        foreach ($rows as $row) {
+            $id = (int) $row->transaction_cafe_id;
+            $map[$id] = isset($map[$id]) ? $map[$id] . ', ' . $row->promo_cafe_name : $row->promo_cafe_name;
+        }
+        return $map;
+    }
+
+    private function map_transaction_cafe($row, $promo_names = null) {
         return array(
             'id' => (int) $row->transaction_cafe_id,
             'inv' => $row->transaction_cafe_inv,
             'date' => $row->transaction_cafe_date,
             'table' => $row->transaction_cafe_table !== null ? (int) $row->transaction_cafe_table : null,
+            'table_category' => isset($row->transaction_cafe_table_category) ? $row->transaction_cafe_table_category : null,
             'customer_id' => $row->transaction_cafe_customer_id !== null ? (int) $row->transaction_cafe_customer_id : null,
             'customer_name' => $row->transaction_cafe_customer_name,
             'payment_id' => (int) $row->transaction_cafe_payment_id,
             'promo_id' => (int) $row->transaction_cafe_promo_id,
+            'promo_cafe_names' => $promo_names,
             'sub_total' => (int) $row->transaction_cafe_sub_total,
             'discount' => (int) $row->transaction_cafe_discount,
             'tax' => (int) $row->transaction_cafe_tax,
@@ -50,10 +121,16 @@ class cafe_model extends CI_Model {
         $this->db->order_by('transaction_cafe_id', 'DESC');
         $this->db->limit($per_page, $offset);
         $query = $this->db->get('transaction_cafe');
+        $rows = $query->result();
+
+        $ids = array();
+        foreach ($rows as $row) $ids[] = (int) $row->transaction_cafe_id;
+        $promo_names_map = $this->get_promo_names_map($ids);
 
         $data = array();
-        foreach ($query->result() as $row) {
-            $data[] = $this->map_transaction_cafe($row);
+        foreach ($rows as $row) {
+            $id = (int) $row->transaction_cafe_id;
+            $data[] = $this->map_transaction_cafe($row, isset($promo_names_map[$id]) ? $promo_names_map[$id] : null);
         }
 
         return array(
@@ -80,7 +157,8 @@ class cafe_model extends CI_Model {
         $row = $this->db->get()->row();
         if (!$row) return null;
 
-        $data = $this->map_transaction_cafe($row);
+        $promo_names_map = $this->get_promo_names_map(array((int) $transaction_cafe_id));
+        $data = $this->map_transaction_cafe($row, isset($promo_names_map[(int) $transaction_cafe_id]) ? $promo_names_map[(int) $transaction_cafe_id] : null);
         $data['payment_name'] = isset($row->payment_name) ? $row->payment_name : null;
 
         $this->db->where('transaction_cafe_id', $transaction_cafe_id);
@@ -93,6 +171,7 @@ class cafe_model extends CI_Model {
                 'product_name' => $item->product_name,
                 'qty' => (int) $item->qty,
                 'price' => (int) $item->product_price,
+                'promo_cafe_name' => $item->promo_cafe_name,
                 'sub_total' => (int) $item->sub_total,
                 'note' => $item->note,
                 'addons' => $this->get_transaction_cafe_detail_addons($item->transaction_cafe_detail_id),
@@ -314,14 +393,31 @@ class cafe_model extends CI_Model {
             }
         }
 
+        // promo_cafe_id: promo yang dipilih EKSPLISIT kasir di dialog pembayaran (dropdown "Pilih
+        // Promo") - beda dari 'promo_id' (kolom lama, tidak dipakai untuk harga). Diskonnya cuma
+        // berlaku ke produk yang memang terdaftar di promo itu; produk lain tetap harga normal.
+        $promo_cafe_id = !empty($data['promo_cafe_id']) ? (int) $data['promo_cafe_id'] : 0;
+        $promo_price_map = $this->get_cafe_promo_price_map($promo_cafe_id);
+
         $sub_total = 0;
         $detail_rows = array();
         foreach ($items as $item) {
             $product = $this->db->where('product_id', $item['product_id'])->get('ms_product')->row();
             if (!$product) continue;
 
+            // harga promo cafe (kalau produk ini sedang punya promo aktif) dipakai di sini, bukan
+            // product_price mentah - supaya jumlah yang benar-benar ditagih ke pelanggan selalu
+            // mengikuti promo yang aktif SAAT checkout terjadi, konsisten dengan harga yang tampil
+            // di POS (lihat Master_model::get_cafe_promo_price_map()). promo_cafe_id/name-nya juga
+            // disimpan di baris detail supaya transaksi list & laporan bisa menunjukkan promo yang
+            // dipakai (lihat insert transaction_cafe_detail di bawah).
+            $applied_promo = isset($promo_price_map[(int) $product->product_id])
+                ? $promo_price_map[(int) $product->product_id]
+                : null;
+            $effective_price = $applied_promo !== null ? $applied_promo['price'] : (int) $product->product_price;
+
             $qty = (int) $item['qty'];
-            $item_sub_total = (int) $product->product_price * $qty;
+            $item_sub_total = $effective_price * $qty;
             $sub_total += $item_sub_total;
 
             // additional item (mis. Telur di Indomie) - produk lain yang ditempelkan ke baris ini,
@@ -337,13 +433,17 @@ class cafe_model extends CI_Model {
                     $addon_qty = (int) $addon['qty'];
                     if ($addon_qty <= 0) continue;
 
-                    $addon_sub_total = (int) $addon_product->product_price * $addon_qty;
+                    $addon_promo = isset($promo_price_map[(int) $addon_product->product_id])
+                        ? $promo_price_map[(int) $addon_product->product_id]
+                        : null;
+                    $addon_effective_price = $addon_promo !== null ? $addon_promo['price'] : (int) $addon_product->product_price;
+                    $addon_sub_total = $addon_effective_price * $addon_qty;
                     $sub_total += $addon_sub_total;
 
                     $addon_rows[] = array(
                         'product_id' => (int) $addon_product->product_id,
                         'product_name' => $addon_product->product_name,
-                        'product_price' => (int) $addon_product->product_price,
+                        'product_price' => $addon_effective_price,
                         'qty' => $addon_qty,
                         'sub_total' => $addon_sub_total,
                         'reduce_stock' => $addon_product->reduce_stock,
@@ -355,7 +455,9 @@ class cafe_model extends CI_Model {
             $detail_rows[] = array(
                 'product_id' => (int) $product->product_id,
                 'product_name' => $product->product_name,
-                'product_price' => (int) $product->product_price,
+                'product_price' => $effective_price,
+                'promo_cafe_id' => $applied_promo !== null ? $applied_promo['promo_cafe_id'] : null,
+                'promo_cafe_name' => $applied_promo !== null ? $applied_promo['promo_cafe_name'] : null,
                 'qty' => $qty,
                 'sub_total' => $item_sub_total,
                 'note' => !empty($item['note']) ? trim($item['note']) : null,
@@ -406,6 +508,7 @@ class cafe_model extends CI_Model {
             'transaction_cafe_inv' => $this->generate_transaction_cafe_inv(),
             'transaction_cafe_date' => date('Y-m-d'),
             'transaction_cafe_table' => !empty($data['table']) ? (int) $data['table'] : null,
+            'transaction_cafe_table_category' => $this->get_table_category_name(!empty($data['table']) ? (int) $data['table'] : null),
             'transaction_cafe_customer_id' => !empty($data['customer_id']) ? (int) $data['customer_id'] : null,
             'transaction_cafe_customer_name' => !empty($data['customer_name']) ? $data['customer_name'] : null,
             'transaction_cafe_payment_id' => (int) $data['payment_id'],
@@ -430,6 +533,8 @@ class cafe_model extends CI_Model {
                 'product_id' => $row['product_id'],
                 'product_name' => $row['product_name'],
                 'product_price' => $row['product_price'],
+                'promo_cafe_id' => $row['promo_cafe_id'],
+                'promo_cafe_name' => $row['promo_cafe_name'],
                 'qty' => $row['qty'],
                 'sub_total' => $row['sub_total'],
                 'note' => $row['note'],
@@ -543,6 +648,8 @@ class cafe_model extends CI_Model {
                 'product_id' => $row['product_id'],
                 'product_name' => $row['product_name'],
                 'product_price' => $row['product_price'],
+                'promo_cafe_id' => $row['promo_cafe_id'],
+                'promo_cafe_name' => $row['promo_cafe_name'],
                 'qty' => $row['qty'],
                 'sub_total' => $row['sub_total'],
                 'note' => $row['note'],

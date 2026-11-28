@@ -652,6 +652,12 @@ class Billing extends CI_Controller {
             $sub_total = $price['total_billing'];
             $tax = $price['total_tax'];
             $total_bill = $price['total_transaksi'];
+            // transaction_end_time (dan otomatis "Selesai"/"Durasi" di nota) ikut $billing_end_time
+            // ini - bukan $end_time mentah dari client - supaya nota menampilkan jam akhir yang
+            // BENAR-BENAR dipakai untuk menghitung tagihan. Untuk Timer yang overtime, ini artinya
+            // jam habis Timer (bukan jam checkout sebenarnya yang bisa belasan menit lebih lambat),
+            // konsisten dengan sub_total/total_bill di atas yang juga tidak menghitung overtime itu.
+            $end_time = $billing_end_time;
         }
 
         // use_saldo: potong total_bill dari saldo customer DI SINI juga (bukan setelah transaksi dibuat),
@@ -702,7 +708,7 @@ class Billing extends CI_Controller {
 
         $branch = $this->_resolve_branch($paid_by, $created_by);
 
-        $transaction_id = $this->billing_model->add_transaction(array(
+        $transaction = $this->billing_model->add_transaction(array(
             'mode' => $mode,
             'customer_id' => $customer_id,
             'payment_id' => $payment_id,
@@ -720,11 +726,16 @@ class Billing extends CI_Controller {
             'branch' => $branch,
         ));
 
-        if ($transaction_id) {
+        if ($transaction) {
             $this->billing_model->clear_table($table);
             if ($table_row) $this->_write_relay_signal($table_row->relay_number, 'off');
 
-            echo json_encode(['code' => 200, 'result' => 'Pembayaran berhasil disimpan', 'transaction_id' => $transaction_id]);
+            echo json_encode([
+                'code' => 200,
+                'result' => 'Pembayaran berhasil disimpan',
+                'transaction_id' => $transaction['id'],
+                'transaction_inv' => $transaction['inv'],
+            ]);
         } else {
             // gagal menyimpan transaksi setelah meja terlanjur diklaim - kembalikan table_active supaya
             // meja tidak nyangkut nonaktif tanpa ada transaksi yang tercatat
@@ -830,7 +841,15 @@ class Billing extends CI_Controller {
         $dir = FCPATH . 'reader/';
         if (!is_dir($dir)) mkdir($dir, 0755, true);
 
-        file_put_contents($dir . $relay_number . $status . '.txt', '');
+        $path = $dir . $relay_number . $status . '.txt';
+        // hapus dulu file sinyal lama kalau masih ada (mis. dari toggle sebelumnya yang belum sempat
+        // dibaca/dihapus reader relay) sebelum ditulis ulang - langsung timpa lewat file_put_contents
+        // bisa gagal "Permission denied" kalau file lama itu punya owner/permission beda
+        if (file_exists($path)) {
+            @unlink($path);
+        }
+
+        file_put_contents($path, '');
     }
 
 }

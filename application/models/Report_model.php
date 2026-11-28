@@ -8,7 +8,8 @@ class Report_model extends CI_Model {
     // $date (Y-m-d) opsional - kalau diisi, business_date-nya LANGSUNG tanggal itu (bukan dihitung
     // dari jam sekarang), dipakai saat kasir memilih tanggal lain lewat date picker di Tutup Kas
     private function get_cashier_day_range($date = null) {
-        // hari kasir: 06:00 hari ini s/d 05:59:59 besok pagi dianggap 1 hari.
+        // hari kasir: 06:00 hari ini s/d 05:59:59 besok pagi dianggap 1 hari (jam buka venue
+        // 06:00 - 04:00 keesokan harinya).
         // sebelum jam 06:00 masih dihitung business_date kemarin, jam 06:00 ke atas baru hari berikutnya
         if (!empty($date)) {
             $business_date = $date;
@@ -28,7 +29,8 @@ class Report_model extends CI_Model {
     }
 
     private function get_today_range() {
-        // hari ini: jam 06:00:00 s/d 05:59:59 besok pagi dianggap hari yang sama
+        // hari ini: jam 06:00:00 s/d 05:59:59 besok pagi dianggap hari yang sama (jam buka venue
+        // 06:00 - 04:00 keesokan harinya).
         // sebelum jam 06:00 masih dihitung business_date kemarin, jam 06:00 ke atas baru hari berikutnya
         $now = time();
 
@@ -45,7 +47,7 @@ class Report_model extends CI_Model {
     }
 
     // rentang datetime untuk laporan periode date_from s/d date_to, per hari dihitung 06:00:00 s/d 05:59:59 esok harinya
-    // (transaksi jam 00:00-05:59 masih dihitung masuk hari sebelumnya)
+    // (transaksi jam 00:00-05:59 masih dihitung masuk hari sebelumnya - jam buka venue 06:00-04:00 keesokan harinya)
     private function get_business_range($date_from, $date_to) {
         $start = $date_from . ' 06:00:00';
         $end = date('Y-m-d', strtotime($date_to . ' +1 day')) . ' 05:59:59';
@@ -167,7 +169,7 @@ class Report_model extends CI_Model {
     public function get_billing_report($filter) {
         $range = $this->get_business_range($filter['date_from'], $filter['date_to']);
 
-        $this->db->select('t.transaction_id, t.transaction_inv, t.transaction_date, t.transaction_start_time, t.transaction_end_time, t.transaction_sub_total, t.transaction_discount, t.transaction_tax, t.transaction_total_bill, t.transaction_status, t.transaction_cancelled_by, t.transaction_cancelled_at, t.transaction_payment_edited_by, t.transaction_payment_edited_at, c.customer_name, u.username, pay.payment_name, p.ms_promo_name, p.ms_promo_tipe, p.ms_promo_value', false);
+        $this->db->select('t.transaction_id, t.transaction_inv, t.transaction_date, t.transaction_start_time, t.transaction_end_time, t.transaction_sub_total, t.transaction_discount, t.transaction_tax, t.transaction_total_bill, t.transaction_table, t.transaction_table_category, t.transaction_status, t.transaction_cancelled_by, t.transaction_cancelled_at, t.transaction_payment_edited_by, t.transaction_payment_edited_at, c.customer_name, u.username, pay.payment_name, p.ms_promo_name, p.ms_promo_tipe, p.ms_promo_value', false);
         $this->db->from('transaction t');
         $this->db->join('ms_customer c', 'c.customer_id = t.transaction_customer_id', 'left');
         $this->db->join('ms_user u', 'u.user_id = t.paid_by', 'left');
@@ -189,6 +191,8 @@ class Report_model extends CI_Model {
                 'date' => $row->transaction_date,
                 'start_time' => $row->transaction_start_time,
                 'end_time' => $row->transaction_end_time,
+                'table' => (int) $row->transaction_table,
+                'table_category' => $row->transaction_table_category,
                 'member_name' => $row->customer_name,
                 'kasir_name' => $row->username,
                 'payment_name' => $row->payment_name,
@@ -224,7 +228,7 @@ class Report_model extends CI_Model {
     public function get_cafe_report($filter) {
         $range = $this->get_business_range($filter['date_from'], $filter['date_to']);
 
-        $this->db->select('tc.transaction_cafe_id, tc.transaction_cafe_inv, tc.transaction_cafe_date, tc.created_at, tc.transaction_cafe_sub_total, tc.transaction_cafe_discount, tc.transaction_cafe_tax, tc.transaction_cafe_total_bill, tc.transaction_cafe_status, tc.transaction_cafe_cancelled_by, tc.transaction_cafe_cancelled_at, tc.transaction_cafe_payment_edited_by, tc.transaction_cafe_payment_edited_at, c.customer_name, u.username, pay.payment_name', false);
+        $this->db->select('tc.transaction_cafe_id, tc.transaction_cafe_inv, tc.transaction_cafe_date, tc.created_at, tc.transaction_cafe_sub_total, tc.transaction_cafe_discount, tc.transaction_cafe_tax, tc.transaction_cafe_total_bill, tc.transaction_cafe_table, tc.transaction_cafe_table_category, tc.transaction_cafe_status, tc.transaction_cafe_cancelled_by, tc.transaction_cafe_cancelled_at, tc.transaction_cafe_payment_edited_by, tc.transaction_cafe_payment_edited_at, c.customer_name, u.username, pay.payment_name', false);
         $this->db->from('transaction_cafe tc');
         $this->db->join('ms_customer c', 'c.customer_id = tc.transaction_cafe_customer_id', 'left');
         $this->db->join('ms_user u', 'u.user_id = tc.paid_by', 'left');
@@ -241,19 +245,31 @@ class Report_model extends CI_Model {
         foreach ($trx_rows as $row) $ids[] = (int) $row->transaction_cafe_id;
 
         $items_by_transaction = array();
+        // nama promo cafe DISTINCT per transaksi (dari kolom promo_cafe_name yang di-snapshot di
+        // transaction_cafe_detail saat checkout - lihat Cafe_model::save_transaction_cafe()), dipakai
+        // untuk kolom "Promo" di laporan cafe di aplikasi maupun export
+        $promo_names_by_transaction = array();
         if (!empty($ids)) {
-            $this->db->select('transaction_cafe_id, product_name, qty, product_price, sub_total, note');
+            $this->db->select('transaction_cafe_id, product_name, qty, product_price, promo_cafe_name, sub_total, note');
             $this->db->where_in('transaction_cafe_id', $ids);
             $this->db->order_by('transaction_cafe_detail_id', 'ASC');
             $detail_query = $this->db->get('transaction_cafe_detail');
             foreach ($detail_query->result() as $d) {
-                $items_by_transaction[(int) $d->transaction_cafe_id][] = array(
+                $tid = (int) $d->transaction_cafe_id;
+                $items_by_transaction[$tid][] = array(
                     'product_name' => $d->product_name,
                     'qty' => (int) $d->qty,
                     'price' => (int) $d->product_price,
+                    'promo_cafe_name' => $d->promo_cafe_name,
                     'sub_total' => (int) $d->sub_total,
                     'note' => $d->note,
                 );
+                if (!empty($d->promo_cafe_name)) {
+                    if (!isset($promo_names_by_transaction[$tid])) $promo_names_by_transaction[$tid] = array();
+                    if (!in_array($d->promo_cafe_name, $promo_names_by_transaction[$tid], true)) {
+                        $promo_names_by_transaction[$tid][] = $d->promo_cafe_name;
+                    }
+                }
             }
         }
 
@@ -270,6 +286,9 @@ class Report_model extends CI_Model {
                 'inv' => $row->transaction_cafe_inv,
                 'date' => $row->transaction_cafe_date,
                 'time' => $row->created_at,
+                'table' => $row->transaction_cafe_table !== null ? (int) $row->transaction_cafe_table : null,
+                'table_category' => $row->transaction_cafe_table_category,
+                'promo_names' => isset($promo_names_by_transaction[$id]) ? implode(', ', $promo_names_by_transaction[$id]) : null,
                 'member_name' => $row->customer_name,
                 'kasir_name' => $row->username,
                 'payment_name' => $row->payment_name,

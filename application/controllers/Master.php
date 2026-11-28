@@ -701,6 +701,186 @@ class Master extends CI_Controller {
 	 */
 
 	/**
+	 * Master Promo Cafe - beda dari promo billing di atas: promo cafe menempel ke satu/lebih
+	 * produk (product_ids) dan tipe/value-nya langsung jadi HARGA JUAL produk itu (bukan diskon
+	 * dari total transaksi). Lihat Master_model::get_cafe_promo_price_map() untuk cara harga
+	 * efektifnya dihitung, dipakai di product_list() dan Cafe::save_transaction_cafe().
+	 */
+	public function promo_cafe_list()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		$page = !empty($body['page']) ? (int) $body['page'] : 1;
+		$per_page = !empty($body['per_page']) ? (int) $body['per_page'] : 20;
+		$data = $this->master_model->get_promo_cafe_list($page, $per_page);
+		echo json_encode($data);
+	}
+
+	public function promo_cafe_list_no_pagging()
+	{
+		$data = $this->master_model->get_promo_cafe_list_no_pagging();
+		echo json_encode($data);
+	}
+
+	// product_ids: array atau string CSV "1,2,3" - dipakai add_promo_cafe & edit_promo_cafe supaya
+	// konsisten. Return array int (kosong = tidak valid/tidak ada).
+	private function _parse_product_ids($raw) {
+		if (empty($raw)) return array();
+		$list = is_array($raw) ? $raw : explode(',', $raw);
+		$ids = array();
+		foreach ($list as $id) {
+			$id = (int) trim($id);
+			if ($id > 0 && !in_array($id, $ids, true)) $ids[] = $id;
+		}
+		return $ids;
+	}
+
+	public function add_promo_cafe()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		$name = isset($body['ms_promo_cafe_name']) ? $this->_normalize_name($body['ms_promo_cafe_name']) : '';
+		$tipe = isset($body['ms_promo_cafe_tipe']) ? $body['ms_promo_cafe_tipe'] : '';
+		$value = isset($body['ms_promo_cafe_value']) ? $body['ms_promo_cafe_value'] : '';
+		$product_ids = $this->_parse_product_ids(isset($body['product_ids']) ? $body['product_ids'] : null);
+
+		if ($name === '' || $tipe === '' || $value === '') {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_name, ms_promo_cafe_tipe, ms_promo_cafe_value wajib diisi']);
+			return;
+		}
+		if (!in_array($tipe, array('Diskon', 'Fix'))) {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_tipe harus Diskon atau Fix']);
+			return;
+		}
+		if ($tipe === 'Diskon' && ((int) $value < 0 || (int) $value > 100)) {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_value untuk tipe Diskon harus antara 0-100']);
+			return;
+		}
+		if ($tipe === 'Fix' && (int) $value < 0) {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_value untuk tipe Fix tidak boleh negatif']);
+			return;
+		}
+		if (empty($product_ids)) {
+			echo json_encode(['code' => 0, 'result' => 'product_ids wajib diisi minimal 1 produk']);
+			return;
+		}
+		if ($this->master_model->is_promo_cafe_name_exists($name)) {
+			echo json_encode(['code' => 0, 'result' => 'Nama promo sudah digunakan']);
+			return;
+		}
+		$conflicts = $this->master_model->get_products_already_in_other_promo_cafe($product_ids);
+		if (!empty($conflicts)) {
+			echo json_encode(['code' => 0, 'result' => 'Produk sudah dipakai di promo cafe aktif lain', 'product_ids' => $conflicts]);
+			return;
+		}
+
+		$promo_cafe_id = $this->master_model->add_promo_cafe($name, $tipe, (int) $value, $product_ids);
+		if ($promo_cafe_id) {
+			echo json_encode(['code' => 200, 'result' => 'Promo cafe berhasil ditambahkan', 'promo_cafe_id' => $promo_cafe_id]);
+		} else {
+			echo json_encode(['code' => 0, 'result' => 'Gagal menambahkan promo cafe']);
+		}
+	}
+
+	public function edit_promo_cafe()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		$promo_cafe_id = isset($body['ms_promo_cafe_id']) ? (int) $body['ms_promo_cafe_id'] : 0;
+		if ($promo_cafe_id <= 0) {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_id wajib diisi']);
+			return;
+		}
+
+		if (isset($body['ms_promo_cafe_tipe']) && !in_array($body['ms_promo_cafe_tipe'], array('Diskon', 'Fix'))) {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_tipe harus Diskon atau Fix']);
+			return;
+		}
+
+		$data = array();
+		if (!empty($body['ms_promo_cafe_name'])) $data['ms_promo_cafe_name'] = $this->_normalize_name($body['ms_promo_cafe_name']);
+		if (!empty($body['ms_promo_cafe_tipe'])) $data['ms_promo_cafe_tipe'] = $body['ms_promo_cafe_tipe'];
+		if (isset($body['ms_promo_cafe_value'])) $data['ms_promo_cafe_value'] = (int) $body['ms_promo_cafe_value'];
+
+		$product_ids = null;
+		if (isset($body['product_ids'])) {
+			$product_ids = $this->_parse_product_ids($body['product_ids']);
+			if (empty($product_ids)) {
+				echo json_encode(['code' => 0, 'result' => 'product_ids wajib diisi minimal 1 produk']);
+				return;
+			}
+		}
+
+		if (empty($data) && $product_ids === null) {
+			echo json_encode(['code' => 0, 'result' => 'Tidak ada data yang diubah']);
+			return;
+		}
+
+		if (isset($data['ms_promo_cafe_value']) || isset($data['ms_promo_cafe_tipe'])) {
+			$effective_tipe = isset($data['ms_promo_cafe_tipe']) ? $data['ms_promo_cafe_tipe'] : null;
+			$existing = null;
+			if ($effective_tipe === null) {
+				$existing = $this->master_model->get_promo_cafe_by_id($promo_cafe_id);
+				$effective_tipe = $existing ? $existing->ms_promo_cafe_tipe : null;
+			}
+			if (isset($data['ms_promo_cafe_value'])) {
+				if ($effective_tipe === 'Diskon' && ($data['ms_promo_cafe_value'] < 0 || $data['ms_promo_cafe_value'] > 100)) {
+					echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_value untuk tipe Diskon harus antara 0-100']);
+					return;
+				}
+				if ($effective_tipe === 'Fix' && $data['ms_promo_cafe_value'] < 0) {
+					echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_value untuk tipe Fix tidak boleh negatif']);
+					return;
+				}
+			}
+		}
+		if (isset($data['ms_promo_cafe_name']) && $this->master_model->is_promo_cafe_name_exists($data['ms_promo_cafe_name'], $promo_cafe_id)) {
+			echo json_encode(['code' => 0, 'result' => 'Nama promo sudah digunakan']);
+			return;
+		}
+		if ($product_ids !== null) {
+			$conflicts = $this->master_model->get_products_already_in_other_promo_cafe($product_ids, $promo_cafe_id);
+			if (!empty($conflicts)) {
+				echo json_encode(['code' => 0, 'result' => 'Produk sudah dipakai di promo cafe aktif lain', 'product_ids' => $conflicts]);
+				return;
+			}
+		}
+
+		$success = $this->master_model->edit_promo_cafe($promo_cafe_id, $data, $product_ids);
+		if ($success) {
+			echo json_encode(['code' => 200, 'result' => 'Promo cafe berhasil diubah']);
+		} else {
+			echo json_encode(['code' => 0, 'result' => 'Gagal mengubah promo cafe']);
+		}
+	}
+
+	public function delete_promo_cafe()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		$promo_cafe_id = isset($body['ms_promo_cafe_id']) ? (int) $body['ms_promo_cafe_id'] : 0;
+		if ($promo_cafe_id <= 0) {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_id wajib diisi']);
+			return;
+		}
+
+		$success = $this->master_model->delete_promo_cafe($promo_cafe_id);
+		if ($success) {
+			echo json_encode(['code' => 200, 'result' => 'Promo cafe berhasil dihapus']);
+		} else {
+			echo json_encode(['code' => 0, 'result' => 'Gagal menghapus promo cafe']);
+		}
+	}
+
+	/**
+	 * End Master Promo Cafe
+	 */
+
+	/**
 	 * Master Category
 	 */
 

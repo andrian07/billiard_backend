@@ -14,10 +14,13 @@ class Online_report {
     // batas jumlah item antrian gagal yang dicoba ulang setiap kali sync() dipanggil, supaya satu
     // request tidak ikut lama kalau ada banyak item gagal menumpuk
     const RETRY_BATCH_LIMIT = 5;
-    // sengaja dibuat pendek (bukan default beberapa menit ala browser) supaya kalau onlinereport
-    // mati/tidak ada internet, transaksi yang sedang berjalan tidak ikut menunggu lama - gagal cepat,
-    // dicatat & diantrikan, baru lanjut. Lihat juga early-break di retry_pending().
-    const HTTP_TIMEOUT = 2;
+    // CONNECT_TIMEOUT_MS khusus membatasi fase connect (DNS + TCP + awal TLS handshake) - ini yang
+    // dulu jadi penyebab operasi lokal (mis. cancel meja) "nyangkut" lama kalau onlinereport/DNS-nya
+    // lambat merespons (bukan langsung menolak): file_get_contents() + stream context timeout yang
+    // dipakai sebelumnya TIDAK membatasi fase ini dengan andal di semua kondisi, beda dengan curl.
+    // TOTAL_TIMEOUT_MS membatasi keseluruhan (connect + kirim + terima response).
+    const CONNECT_TIMEOUT_MS = 1000;
+    const TOTAL_TIMEOUT_MS = 2000;
 
     public function __construct()
     {
@@ -39,10 +42,21 @@ class Online_report {
     // titik masuk utama - panggil setelah insert/update/delete berhasil di tabel yang disinkronkan.
     // $table nama tabel lokal (mis. 'transaction_cafe'), $action 'insert'|'update'|'delete',
     // $id primary key baris tsb, $data seluruh kolom baris (array asosiatif) - null untuk delete.
+    //
+    // Dibungkus try/catch di sini (bukan cuma di request() untuk kegagalan koneksi) supaya operasi
+    // lokal yang memanggil ini (cancel meja, bayar, booking, dst) TETAP BERHASIL walau onlinereport
+    // benar-benar tidak bisa dihubungi atau terjadi error tak terduga lain (mis. config url kosong,
+    // gagal tulis ke online_report_sync_log/queue) - jaringan/server online TIDAK PERNAH jadi syarat
+    // operasi lokal selesai. Tidak berlaku untuk retry_queue_item() - itu dipanggil eksplisit dari
+    // tombol "Update Semua" di Sync Online, yang justru butuh tahu sukses/gagalnya per item.
     public function sync($table, $action, $id, $data = null)
     {
-        $this->retry_pending();
-        $this->send($table, $action, $id, $data);
+        try {
+            $this->retry_pending();
+            $this->send($table, $action, $id, $data);
+        } catch (\Throwable $e) {
+            // sengaja ditelan - lihat catatan di atas
+        }
     }
 
     // coba kirim ulang antrian yang sebelumnya gagal (paling lama dulu), dibatasi RETRY_BATCH_LIMIT
@@ -82,6 +96,42 @@ class Online_report {
         }
     }
 
+    // Coba kirim ulang SATU item spesifik di antrian - dipanggil dari tombol "Update Semua" di halaman
+    // Sync Online (lihat Admin_sync::retry_queue_item()). Beda dari retry_pending() (otomatis, dibatasi
+    // batch, dipanggil sebelum setiap sync() normal): ini dipanggil eksplisit satu-per-satu oleh Flutter
+    // supaya progress per-item (berhasil/gagal) bisa ditampilkan real-time saat tombolnya ditekan.
+    // return null kalau queue_id tidak ditemukan (mis. sudah diproses/hilang duluan), atau array hasil.
+    public function retry_queue_item($queue_id)
+    {
+        $this->CI->db->where('id', $queue_id);
+        $row = $this->CI->db->get('online_report_sync_queue')->row();
+        if (!$row) return null;
+
+        $payload = $row->payload !== null ? json_decode($row->payload, true) : null;
+        $result = $this->request($row->table_name, $row->action, $row->record_id, $payload);
+        $this->log($row->table_name, $row->action, $row->record_id, $result);
+
+        if ($result['success']) {
+            $this->CI->db->where('id', $row->id);
+            $this->CI->db->delete('online_report_sync_queue');
+        } else {
+            $this->CI->db->where('id', $row->id);
+            $this->CI->db->update('online_report_sync_queue', array(
+                'attempts' => (int) $row->attempts + 1,
+                'last_error' => $result['error'],
+            ));
+        }
+
+        return array(
+            'queue_id' => (int) $row->id,
+            'table_name' => $row->table_name,
+            'action' => $row->action,
+            'record_id' => $row->record_id,
+            'success' => $result['success'],
+            'error' => $result['error'],
+        );
+    }
+
     private function send($table, $action, $id, $data)
     {
         $result = $this->request($table, $action, $id, $data);
@@ -100,11 +150,22 @@ class Online_report {
         }
     }
 
-    // POST {online_report_url} - body: {table, action, id, data}.
+    // POST {online_report_url} - body: {table, action, id, data}. Pakai curl (bukan
+    // file_get_contents + stream context) supaya CONNECT_TIMEOUT_MS benar-benar membatasi fase
+    // connect/DNS - lihat catatan di CONNECT_TIMEOUT_MS kenapa ini penting.
     // return array('success'=>bool, 'http_code'=>int, 'response'=>string|null, 'error'=>string|null)
     private function request($table, $action, $id, $data)
     {
         $url = $this->url();
+        if (empty($url)) {
+            return array(
+                'success' => false,
+                'http_code' => 0,
+                'response' => null,
+                'error' => 'online_report_url belum dikonfigurasi',
+            );
+        }
+
         $body = json_encode(array(
             'table' => $table,
             'action' => $action,
@@ -112,28 +173,27 @@ class Online_report {
             'data' => $data,
         ));
 
-        $options = array(
-            'http' => array(
-                'method' => 'POST',
-                'header' => "Content-Type: application/json\r\n" . "X-Sync-Api-Key: " . $this->api_key() . "\r\n",
-                'content' => $body,
-                'timeout' => self::HTTP_TIMEOUT,
-                'ignore_errors' => true,
+        $ch = curl_init($url);
+        curl_setopt_array($ch, array(
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $body,
+            CURLOPT_HTTPHEADER => array(
+                'Content-Type: application/json',
+                'X-Sync-Api-Key: ' . $this->api_key(),
             ),
-        );
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT_MS => self::CONNECT_TIMEOUT_MS,
+            CURLOPT_TIMEOUT_MS => self::TOTAL_TIMEOUT_MS,
+        ));
 
-        $context = stream_context_create($options);
-        $response = @file_get_contents($url, false, $context);
+        $response = curl_exec($ch);
+        $curl_errno = curl_errno($ch);
+        $curl_error = curl_error($ch);
+        $http_code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
 
-        if ($response === false) {
-            $error = error_get_last();
-            $message = $error ? $error['message'] : 'Gagal menghubungi onlinereport';
-            return array('success' => false, 'http_code' => 0, 'response' => null, 'error' => $message);
-        }
-
-        $http_code = 0;
-        if (isset($http_response_header[0]) && preg_match('/\s(\d{3})\s/', $http_response_header[0], $matches)) {
-            $http_code = (int) $matches[1];
+        if ($curl_errno !== 0) {
+            return array('success' => false, 'http_code' => 0, 'response' => null, 'error' => $curl_error);
         }
 
         if ($http_code !== 200) {

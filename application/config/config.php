@@ -387,7 +387,12 @@ $config['sess_driver'] = 'files';
 $config['sess_cookie_name'] = 'ci_session';
 $config['sess_samesite'] = 'Lax';
 $config['sess_expiration'] = 7200;
-$config['sess_save_path'] = NULL;
+// Folder session di dalam aplikasi (dibuat otomatis) - supaya tidak bergantung pada session.save_path
+// bawaan PHP (mis. C:/laragon/tmp) yang bisa tidak ada di komputer lain dan membuat login gagal
+// dengan "session_start(): Failed to initialize storage module".
+$sess_dir = APPPATH . 'cache/sessions';
+if (!is_dir($sess_dir)) @mkdir($sess_dir, 0777, true);
+$config['sess_save_path'] = is_dir($sess_dir) && is_writable($sess_dir) ? $sess_dir : NULL;
 $config['sess_match_ip'] = FALSE;
 $config['sess_time_to_update'] = 300;
 $config['sess_regenerate_destroy'] = FALSE;

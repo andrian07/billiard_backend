@@ -360,6 +360,72 @@ class master_model extends CI_Model {
         return $data;
     }
 
+    // ---------------------------------------------------------------- master payment
+    // Daftar untuk halaman Master Payment: SEMUA metode (aktif & nonaktif). Dropdown pembayaran di
+    // kasir tetap memakai get_payment_list() yang hanya aktif. Tidak ada hapus permanen karena
+    // transaksi lama merujuk payment_id - cukup dinonaktifkan.
+    public function get_payment_master_list($page = 1, $per_page = 20) {
+        $page = max(1, (int) $page);
+        $per_page = max(1, (int) $per_page);
+        $offset = ($page - 1) * $per_page;
+
+        $total_items = (int) $this->db->count_all_results('ms_payment');
+        $total_pages = $total_items > 0 ? (int) ceil($total_items / $per_page) : 0;
+
+        $this->db->order_by('payment_id', 'ASC');
+        $this->db->limit($per_page, $offset);
+        $query = $this->db->get('ms_payment');
+
+        $data = array();
+        foreach ($query->result() as $row) {
+            $data[] = array(
+                'id' => (int) $row->payment_id,
+                'name' => $row->payment_name,
+                'active' => $row->payment_active === 'Y',
+            );
+        }
+
+        return array(
+            'data' => $data,
+            'pagination' => array(
+                'current_page' => $page,
+                'per_page' => $per_page,
+                'total_items' => $total_items,
+                'total_pages' => $total_pages,
+                'has_next_page' => $page < $total_pages,
+                'has_prev_page' => $page > 1,
+            ),
+        );
+    }
+
+    public function get_payment_by_id($payment_id) {
+        $this->db->where('payment_id', $payment_id);
+        return $this->db->get('ms_payment')->row();
+    }
+
+    public function is_payment_name_exists($name, $exclude_id = null) {
+        $this->db->where('payment_name', $name);
+        if ($exclude_id) $this->db->where('payment_id !=', $exclude_id);
+        return $this->db->count_all_results('ms_payment') > 0;
+    }
+
+    public function count_active_payments($exclude_id = null) {
+        $this->db->where('payment_active', 'Y');
+        if ($exclude_id) $this->db->where('payment_id !=', $exclude_id);
+        return (int) $this->db->count_all_results('ms_payment');
+    }
+
+    public function add_payment($name) {
+        $this->db->insert('ms_payment', array('payment_name' => $name, 'payment_active' => 'Y'));
+        return $this->db->insert_id();
+    }
+
+    public function edit_payment($payment_id, $data) {
+        if (!$this->get_payment_by_id($payment_id)) return false;
+        $this->db->where('payment_id', $payment_id);
+        return $this->db->update('ms_payment', $data);
+    }
+
     public function get_promo_list($page = 1, $per_page = 20) {
         $page = max(1, (int) $page);
         $per_page = max(1, (int) $per_page);
@@ -608,7 +674,20 @@ class master_model extends CI_Model {
             'tipe' => $row->ms_promo_cafe_tipe,
             'value' => (int) $row->ms_promo_cafe_value,
             'product_ids' => $product_ids,
+            // jumlah tiap produk (dipakai tipe Paket; tipe lain selalu 1)
+            'product_qty' => $this->get_promo_cafe_product_qty($row->ms_promo_cafe_id),
         );
+    }
+
+    public function get_promo_cafe_product_qty($promo_cafe_id) {
+        $this->db->select('product_id, qty');
+        $this->db->where('ms_promo_cafe_id', $promo_cafe_id);
+        $this->db->order_by('ms_promo_cafe_product_id', 'ASC');
+        $map = array();
+        foreach ($this->db->get('ms_promo_cafe_product')->result() as $r) {
+            $map[(int) $r->product_id] = max(1, (int) $r->qty);
+        }
+        return $map;
     }
 
     private function get_promo_cafe_product_ids($promo_cafe_id) {
@@ -686,7 +765,7 @@ class master_model extends CI_Model {
         return array_map(function ($r) { return (int) $r->product_id; }, $rows);
     }
 
-    public function add_promo_cafe($name, $tipe, $value, $product_ids) {
+    public function add_promo_cafe($name, $tipe, $value, $product_ids, $qty_map = array()) {
         $this->db->trans_start();
         $this->db->insert('ms_promo_cafe', array(
             'ms_promo_cafe_name' => $name,
@@ -699,13 +778,14 @@ class master_model extends CI_Model {
             $this->db->insert('ms_promo_cafe_product', array(
                 'ms_promo_cafe_id' => $promo_cafe_id,
                 'product_id' => (int) $pid,
+                'qty' => isset($qty_map[(int) $pid]) ? max(1, (int) $qty_map[(int) $pid]) : 1,
             ));
         }
         $this->db->trans_complete();
         return $this->db->trans_status() ? $promo_cafe_id : false;
     }
 
-    public function edit_promo_cafe($promo_cafe_id, $data, $product_ids = null) {
+    public function edit_promo_cafe($promo_cafe_id, $data, $product_ids = null, $qty_map = array()) {
         if (!$this->get_promo_cafe_by_id($promo_cafe_id)) return false;
 
         $this->db->trans_start();
@@ -721,6 +801,7 @@ class master_model extends CI_Model {
                 $this->db->insert('ms_promo_cafe_product', array(
                     'ms_promo_cafe_id' => $promo_cafe_id,
                     'product_id' => (int) $pid,
+                    'qty' => isset($qty_map[(int) $pid]) ? max(1, (int) $qty_map[(int) $pid]) : 1,
                 ));
             }
         }

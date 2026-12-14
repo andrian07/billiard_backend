@@ -462,6 +462,109 @@ class Master extends CI_Controller {
 		echo json_encode(['code' => 200, 'result' => $data]);
 	}
 
+	// ---- kelola metode pembayaran (halaman Master Payment) ----
+
+	public function payment_master_list()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		$page = !empty($body['page']) ? (int) $body['page'] : 1;
+		$per_page = !empty($body['per_page']) ? (int) $body['per_page'] : 20;
+		echo json_encode($this->master_model->get_payment_master_list($page, $per_page));
+	}
+
+	// "Potong Saldo" memicu pemotongan saldo customer di Billing/Cafe (dikenali dari namanya), jadi nama
+	// itu tidak boleh dipakai/ditinggalkan lewat halaman ini
+	private function _is_saldo_payment_name($name)
+	{
+		return strtolower(trim($name)) === 'potong saldo';
+	}
+
+	public function add_payment()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		$name = isset($body['payment_name']) ? $this->_normalize_name($body['payment_name']) : '';
+		if ($name === '') {
+			echo json_encode(['code' => 0, 'result' => 'payment_name wajib diisi']);
+			return;
+		}
+		if ($this->_is_saldo_payment_name($name)) {
+			echo json_encode(['code' => 0, 'result' => 'Nama "Potong Saldo" khusus untuk pemotongan saldo customer dan tidak bisa dibuat dari sini']);
+			return;
+		}
+		if ($this->master_model->is_payment_name_exists($name)) {
+			echo json_encode(['code' => 0, 'result' => 'Nama metode pembayaran sudah digunakan']);
+			return;
+		}
+
+		$payment_id = $this->master_model->add_payment($name);
+		if ($payment_id) {
+			echo json_encode(['code' => 200, 'result' => 'Metode pembayaran berhasil ditambahkan', 'payment_id' => $payment_id]);
+		} else {
+			echo json_encode(['code' => 0, 'result' => 'Gagal menambahkan metode pembayaran']);
+		}
+	}
+
+	// payment_name dan/atau payment_active (true/false) - aktif/nonaktif dipakai sebagai pengganti hapus
+	public function edit_payment()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		$payment_id = isset($body['payment_id']) ? (int) $body['payment_id'] : 0;
+		if ($payment_id <= 0) {
+			echo json_encode(['code' => 0, 'result' => 'payment_id wajib diisi']);
+			return;
+		}
+		$payment = $this->master_model->get_payment_by_id($payment_id);
+		if (!$payment) {
+			echo json_encode(['code' => 0, 'result' => 'Metode pembayaran tidak ditemukan']);
+			return;
+		}
+
+		$data = array();
+		if (isset($body['payment_name'])) {
+			$name = $this->_normalize_name($body['payment_name']);
+			if ($name === '') {
+				echo json_encode(['code' => 0, 'result' => 'payment_name tidak boleh kosong']);
+				return;
+			}
+			if ($name !== $payment->payment_name) {
+				if ($this->_is_saldo_payment_name($payment->payment_name) || $this->_is_saldo_payment_name($name)) {
+					echo json_encode(['code' => 0, 'result' => 'Nama "Potong Saldo" khusus untuk pemotongan saldo customer dan tidak bisa diubah dari sini']);
+					return;
+				}
+				if ($this->master_model->is_payment_name_exists($name, $payment_id)) {
+					echo json_encode(['code' => 0, 'result' => 'Nama metode pembayaran sudah digunakan']);
+					return;
+				}
+				$data['payment_name'] = $name;
+			}
+		}
+		if (array_key_exists('payment_active', $body)) {
+			$active = !empty($body['payment_active']);
+			// kasir butuh minimal satu metode aktif untuk bisa membayar
+			if (!$active && $this->master_model->count_active_payments($payment_id) === 0) {
+				echo json_encode(['code' => 0, 'result' => 'Minimal satu metode pembayaran harus tetap aktif']);
+				return;
+			}
+			$data['payment_active'] = $active ? 'Y' : 'N';
+		}
+
+		if (empty($data)) {
+			echo json_encode(['code' => 200, 'result' => 'Tidak ada perubahan']);
+			return;
+		}
+		if ($this->master_model->edit_payment($payment_id, $data)) {
+			echo json_encode(['code' => 200, 'result' => 'Metode pembayaran berhasil diubah']);
+		} else {
+			echo json_encode(['code' => 0, 'result' => 'Gagal mengubah metode pembayaran']);
+		}
+	}
+
 	/**
 	 * End master Payment
 	 */
@@ -548,16 +651,16 @@ class Master extends CI_Controller {
 			echo json_encode(['code' => 0, 'result' => 'ms_promo_name, ms_promo_tipe, ms_promo_value wajib diisi']);
 			return;
 		}
-		if (!in_array($tipe, array('Diskon', 'Fix'))) {
-			echo json_encode(['code' => 0, 'result' => 'ms_promo_tipe harus Diskon atau Fix']);
+		if (!in_array($tipe, array('Diskon', 'Fix', 'Nominal'))) {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_tipe harus Diskon, Nominal atau Fix']);
 			return;
 		}
 		if ($tipe === 'Diskon' && ((int) $value < 0 || (int) $value > 100)) {
 			echo json_encode(['code' => 0, 'result' => 'ms_promo_value untuk tipe Diskon harus antara 0-100']);
 			return;
 		}
-		if ($tipe === 'Fix' && (int) $value < 0) {
-			echo json_encode(['code' => 0, 'result' => 'ms_promo_value untuk tipe Fix tidak boleh negatif']);
+		if (in_array($tipe, array('Fix', 'Nominal')) && (int) $value < 0) {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_value untuk tipe Fix/Nominal tidak boleh negatif']);
 			return;
 		}
 		// promo tipe Fix: jam yang didapat wajib diisi - dipakai untuk auto-isi & mengunci durasi timer
@@ -599,8 +702,8 @@ class Master extends CI_Controller {
 			return;
 		}
 
-		if (isset($body['ms_promo_tipe']) && !in_array($body['ms_promo_tipe'], array('Diskon', 'Fix'))) {
-			echo json_encode(['code' => 0, 'result' => 'ms_promo_tipe harus Diskon atau Fix']);
+		if (isset($body['ms_promo_tipe']) && !in_array($body['ms_promo_tipe'], array('Diskon', 'Fix', 'Nominal'))) {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_tipe harus Diskon, Nominal atau Fix']);
 			return;
 		}
 
@@ -640,8 +743,8 @@ class Master extends CI_Controller {
 					echo json_encode(['code' => 0, 'result' => 'ms_promo_value untuk tipe Diskon harus antara 0-100']);
 					return;
 				}
-				if ($effective_tipe === 'Fix' && $data['ms_promo_value'] < 0) {
-					echo json_encode(['code' => 0, 'result' => 'ms_promo_value untuk tipe Fix tidak boleh negatif']);
+				if (in_array($effective_tipe, array('Fix', 'Nominal')) && $data['ms_promo_value'] < 0) {
+					echo json_encode(['code' => 0, 'result' => 'ms_promo_value untuk tipe Fix/Nominal tidak boleh negatif']);
 					return;
 				}
 			}
@@ -873,6 +976,23 @@ class Master extends CI_Controller {
 		return $ids;
 	}
 
+	// "5:2,7:1" atau {"5":2} -> product_id => qty (dipakai promo tipe Paket; tanpa isian = 1)
+	private function _parse_product_qty($raw) {
+		$map = array();
+		if (empty($raw)) return $map;
+		if (is_array($raw)) {
+			foreach ($raw as $pid => $qty) {
+				if ((int) $pid > 0) $map[(int) $pid] = max(1, (int) $qty);
+			}
+			return $map;
+		}
+		foreach (explode(',', (string) $raw) as $pair) {
+			$parts = explode(':', trim($pair));
+			if (count($parts) === 2 && (int) $parts[0] > 0) $map[(int) $parts[0]] = max(1, (int) $parts[1]);
+		}
+		return $map;
+	}
+
 	public function add_promo_cafe()
 	{
 		$body = $this->_post_body();
@@ -887,16 +1007,16 @@ class Master extends CI_Controller {
 			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_name, ms_promo_cafe_tipe, ms_promo_cafe_value wajib diisi']);
 			return;
 		}
-		if (!in_array($tipe, array('Diskon', 'Fix'))) {
-			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_tipe harus Diskon atau Fix']);
+		if (!in_array($tipe, array('Diskon', 'Fix', 'Nominal', 'Paket'))) {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_tipe harus Diskon, Nominal, Paket atau Fix']);
 			return;
 		}
 		if ($tipe === 'Diskon' && ((int) $value < 0 || (int) $value > 100)) {
 			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_value untuk tipe Diskon harus antara 0-100']);
 			return;
 		}
-		if ($tipe === 'Fix' && (int) $value < 0) {
-			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_value untuk tipe Fix tidak boleh negatif']);
+		if (in_array($tipe, array('Fix', 'Nominal', 'Paket')) && (int) $value < 0) {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_value untuk tipe Fix/Nominal tidak boleh negatif']);
 			return;
 		}
 		if (empty($product_ids)) {
@@ -913,7 +1033,8 @@ class Master extends CI_Controller {
 			return;
 		}
 
-		$promo_cafe_id = $this->master_model->add_promo_cafe($name, $tipe, (int) $value, $product_ids);
+		$qty_map = $this->_parse_product_qty(isset($body['product_qty']) ? $body['product_qty'] : null);
+		$promo_cafe_id = $this->master_model->add_promo_cafe($name, $tipe, (int) $value, $product_ids, $qty_map);
 		if ($promo_cafe_id) {
 			echo json_encode(['code' => 200, 'result' => 'Promo cafe berhasil ditambahkan', 'promo_cafe_id' => $promo_cafe_id]);
 		} else {
@@ -932,8 +1053,8 @@ class Master extends CI_Controller {
 			return;
 		}
 
-		if (isset($body['ms_promo_cafe_tipe']) && !in_array($body['ms_promo_cafe_tipe'], array('Diskon', 'Fix'))) {
-			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_tipe harus Diskon atau Fix']);
+		if (isset($body['ms_promo_cafe_tipe']) && !in_array($body['ms_promo_cafe_tipe'], array('Diskon', 'Fix', 'Nominal', 'Paket'))) {
+			echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_tipe harus Diskon, Nominal, Paket atau Fix']);
 			return;
 		}
 
@@ -968,8 +1089,8 @@ class Master extends CI_Controller {
 					echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_value untuk tipe Diskon harus antara 0-100']);
 					return;
 				}
-				if ($effective_tipe === 'Fix' && $data['ms_promo_cafe_value'] < 0) {
-					echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_value untuk tipe Fix tidak boleh negatif']);
+				if (in_array($effective_tipe, array('Fix', 'Nominal', 'Paket')) && $data['ms_promo_cafe_value'] < 0) {
+					echo json_encode(['code' => 0, 'result' => 'ms_promo_cafe_value untuk tipe Fix/Nominal tidak boleh negatif']);
 					return;
 				}
 			}
@@ -986,7 +1107,8 @@ class Master extends CI_Controller {
 			}
 		}
 
-		$success = $this->master_model->edit_promo_cafe($promo_cafe_id, $data, $product_ids);
+		$qty_map = $this->_parse_product_qty(isset($body['product_qty']) ? $body['product_qty'] : null);
+		$success = $this->master_model->edit_promo_cafe($promo_cafe_id, $data, $product_ids, $qty_map);
 		if ($success) {
 			echo json_encode(['code' => 200, 'result' => 'Promo cafe berhasil diubah']);
 		} else {

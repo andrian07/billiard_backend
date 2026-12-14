@@ -12,6 +12,37 @@ class cafe_model extends CI_Model {
     // Dipakai save_transaction_cafe() supaya harga yang DIBAYAR benar-benar mengikuti promo yang
     // dipilih & harga produk SAAT INI, bukan cuma yang ditampilkan/dihitung di client.
     // return: product_id => array('price' => effective price, 'promo_cafe_id' => .., 'promo_cafe_name' => ..)
+    // promo tipe Paket: potongan untuk SET LENGKAP yang ada di keranjang. Satu set = semua produk paket
+    // dengan jumlahnya masing-masing, dijual seharga ms_promo_cafe_value; sisa (belum lengkap) tetap
+    // harga normal. $qty_by_product: product_id => total qty di keranjang. Harga normal = harga produk SAAT INI.
+    // return: array('discount' => total potongan, 'sets' => jumlah set, 'name' => nama promo) atau null
+    private function get_paket_discount($promo_cafe_id, $qty_by_product) {
+        if (empty($promo_cafe_id)) return null;
+        $promo = $this->db->where('ms_promo_cafe_id', $promo_cafe_id)->where('ms_promo_cafe_active', 'Y')->get('ms_promo_cafe')->row();
+        if (!$promo || $promo->ms_promo_cafe_tipe !== 'Paket') return null;
+
+        $this->db->select('pcp.product_id, pcp.qty, p.product_price', false);
+        $this->db->from('ms_promo_cafe_product pcp');
+        $this->db->join('ms_product p', 'p.product_id = pcp.product_id');
+        $this->db->where('pcp.ms_promo_cafe_id', $promo_cafe_id);
+        $rows = $this->db->get()->result();
+        if (empty($rows)) return null;
+
+        $sets = null;
+        $normal_per_set = 0;
+        foreach ($rows as $row) {
+            $need = max(1, (int) $row->qty);
+            $have = isset($qty_by_product[(int) $row->product_id]) ? (int) $qty_by_product[(int) $row->product_id] : 0;
+            $can = (int) floor($have / $need);
+            $sets = $sets === null ? $can : min($sets, $can);
+            $normal_per_set += (int) $row->product_price * $need;
+        }
+        $per_set = max(0, $normal_per_set - (int) $promo->ms_promo_cafe_value);
+        if ($sets === null || $sets <= 0 || $per_set <= 0) return null;
+
+        return array('discount' => $sets * $per_set, 'sets' => $sets, 'name' => $promo->ms_promo_cafe_name);
+    }
+
     private function get_cafe_promo_price_map($promo_cafe_id) {
         if (empty($promo_cafe_id)) return array();
 
@@ -25,9 +56,14 @@ class cafe_model extends CI_Model {
 
         $map = array();
         foreach ($rows as $row) {
+            // tipe Paket tidak mengubah harga per produk - diskonnya dihitung per set di get_paket_discount()
+            if ($row->ms_promo_cafe_tipe === 'Paket') continue;
             $original_price = (int) $row->product_price;
             if ($row->ms_promo_cafe_tipe === 'Fix') {
                 $effective_price = (int) $row->ms_promo_cafe_value;
+            } elseif ($row->ms_promo_cafe_tipe === 'Nominal') {
+                // potongan rupiah per produk (per satuan)
+                $effective_price = $original_price - (int) $row->ms_promo_cafe_value;
             } else {
                 $effective_price = (int) round($original_price * (100 - (int) $row->ms_promo_cafe_value) / 100);
             }
@@ -98,6 +134,11 @@ class cafe_model extends CI_Model {
             'sub_total' => (int) $row->transaction_cafe_sub_total,
             'discount' => (int) $row->transaction_cafe_discount,
             'tax' => (int) $row->transaction_cafe_tax,
+            'service_charge' => isset($row->transaction_cafe_service_charge) ? (int) $row->transaction_cafe_service_charge : 0,
+            'tax_percent' => isset($row->transaction_cafe_tax_percent) ? (float) $row->transaction_cafe_tax_percent : 0,
+            'service_percent' => isset($row->transaction_cafe_service_percent) ? (float) $row->transaction_cafe_service_percent : 0,
+            'member_discount' => isset($row->transaction_cafe_member_discount) ? (int) $row->transaction_cafe_member_discount : 0,
+            'rounding' => isset($row->transaction_cafe_rounding) ? (int) $row->transaction_cafe_rounding : 0,
             'total_bill' => (int) $row->transaction_cafe_total_bill,
             'status' => $row->transaction_cafe_status,
             'created_by' => $row->created_by,
@@ -357,6 +398,9 @@ class cafe_model extends CI_Model {
         if ($promo->ms_promo_tipe === 'Diskon') {
             return (int) round($amount * $promo->ms_promo_value / 100);
         }
+        if ($promo->ms_promo_tipe === 'Nominal') {
+            return (int) min(max(0, (int) $promo->ms_promo_value), max(0, (int) $amount));
+        }
         if ($promo->ms_promo_tipe === 'Fix') {
             return (int) $promo->ms_promo_value;
         }
@@ -400,6 +444,7 @@ class cafe_model extends CI_Model {
         $promo_price_map = $this->get_cafe_promo_price_map($promo_cafe_id);
 
         $sub_total = 0;
+        $normal_sub_total = 0;
         $detail_rows = array();
         foreach ($items as $item) {
             $product = $this->db->where('product_id', $item['product_id'])->get('ms_product')->row();
@@ -419,6 +464,7 @@ class cafe_model extends CI_Model {
             $qty = (int) $item['qty'];
             $item_sub_total = $effective_price * $qty;
             $sub_total += $item_sub_total;
+            $normal_sub_total += (int) $product->product_price * $qty;
 
             // additional item (mis. Telur di Indomie) - produk lain yang ditempelkan ke baris ini,
             // dengan qty sendiri (tidak dikali qty item utama). Harganya ikut menambah sub_total
@@ -439,6 +485,7 @@ class cafe_model extends CI_Model {
                     $addon_effective_price = $addon_promo !== null ? $addon_promo['price'] : (int) $addon_product->product_price;
                     $addon_sub_total = $addon_effective_price * $addon_qty;
                     $sub_total += $addon_sub_total;
+                    $normal_sub_total += (int) $addon_product->product_price * $addon_qty;
 
                     $addon_rows[] = array(
                         'product_id' => (int) $addon_product->product_id,
@@ -472,12 +519,27 @@ class cafe_model extends CI_Model {
             return 'NO_VALID_ITEMS';
         }
 
+        // promo Paket: potongan set lengkap dikurangkan dari sub_total (sama seperti promo per produk yang
+        // sudah mengubah harga di atas), lalu dicatat di kolom promo_price/promo_note
+        $paket = $this->get_paket_discount($promo_cafe_id, $qty_by_product);
+        if ($paket !== null) $sub_total = max(0, $sub_total - $paket['discount']);
+        // total potongan promo (semua tipe) = harga normal - sub_total setelah promo
+        $promo_discount = max(0, $normal_sub_total - $sub_total);
+
         // transaction_cafe_discount menyimpan PERSEN diskon (mis. 10 = 10%), bukan nominal - nominalnya
         // dihitung di sini hanya untuk total_bill, lalu dibuang (tidak disimpan terpisah)
         $discount_percent = isset($data['discount_percent']) ? (float) $data['discount_percent'] : 0;
         $discount_amount = (int) round($sub_total * $discount_percent / 100);
-        $tax = (int) $data['tax'];
-        $total_bill = $sub_total - $discount_amount + $tax;
+        // PPN & service dihitung server dari tagihan setelah diskon (persen dari Developer Setting, 0 kalau
+        // dimatikan) - tax dari payload tidak dipercaya. Dihitung ulang setelah potongan member di bawah.
+        $this->load->model('setting_model');
+        $rates = $this->setting_model->charge_rates();
+        $charges = Setting_model::charges_for($sub_total - $discount_amount, $rates['tax'], $rates['service']);
+        $tax = $charges['tax'];
+        $service_charge = $charges['service'];
+        $rounded = Setting_model::round_up_total($sub_total - $discount_amount + $tax + $service_charge, $rates['rounding_step']);
+        $total_bill = $rounded['total'];
+        $rounding = $rounded['rounding'];
 
         // potongan member - SETELAH promo cafe (sudah masuk sub_total) & diskon %, dari sisa tagihan
         // sebelum pajak (lihat Master_model::member_discount_amount()). Dihitung sebelum cek saldo,
@@ -492,7 +554,12 @@ class cafe_model extends CI_Model {
                 return 'MEMBER_NOT_FOUND';
             }
             $member_discount = $this->master_model->member_discount_amount($member, $sub_total - $discount_amount);
-            $total_bill = max(0, $total_bill - $member_discount);
+            $charges = Setting_model::charges_for(max(0, $sub_total - $discount_amount - $member_discount), $rates['tax'], $rates['service']);
+            $tax = $charges['tax'];
+            $service_charge = $charges['service'];
+            $rounded = Setting_model::round_up_total(max(0, $sub_total - $discount_amount - $member_discount) + $tax + $service_charge, $rates['rounding_step']);
+            $total_bill = $rounded['total'];
+            $rounding = $rounded['rounding'];
         }
 
         // payment_id yang payment_name-nya "Potong Saldo" otomatis memotong total_bill dari saldo customer
@@ -540,6 +607,18 @@ class cafe_model extends CI_Model {
         );
         $this->db->insert('transaction_cafe', $header);
         $transaction_cafe_id = $this->db->insert_id();
+
+        // service & persen ditulis terpisah dari $header supaya payload yang disinkron ke onlinereport
+        // tidak berubah bentuk (lihat database/migration_tax_service.sql)
+        $this->db->where('transaction_cafe_id', $transaction_cafe_id);
+        $this->db->update('transaction_cafe', array(
+            'transaction_cafe_service_charge' => $service_charge,
+            'transaction_cafe_tax_percent' => $rates['tax'],
+            'transaction_cafe_service_percent' => $rates['service'],
+            'transaction_cafe_rounding' => $rounding,
+            'transaction_cafe_promo_price' => $promo_discount,
+            'transaction_cafe_promo_note' => $paket !== null ? ($paket['name'] . ' x' . $paket['sets'] . ' paket') : null,
+        ));
 
         // kolom member ditulis terpisah dari $header supaya payload yang disinkron ke onlinereport
         // tidak berubah bentuk (lihat database/migration_member.sql)
@@ -690,6 +769,12 @@ class cafe_model extends CI_Model {
             'transaction_cafe_detail_ids' => $transaction_cafe_detail_ids,
             'total_bill' => $total_bill,
             'member_discount' => $member_discount,
+            'tax' => $tax,
+            'service_charge' => $service_charge,
+            'rounding' => $rounding,
+            'promo_discount' => $promo_discount,
+            'tax_percent' => $rates['tax'],
+            'service_percent' => $rates['service'],
         );
     }
 

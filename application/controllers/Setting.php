@@ -247,6 +247,46 @@ class Setting extends CI_Controller {
 	 * End Category Meja
 	 */
 
+	/**
+	 * PPN & service fee/charge (aktif/tidak + persen) - lihat Setting_model::get_charge_setting().
+	 * Dibaca semua kasir, diubah dari Developer Setting di aplikasi.
+	 */
+	public function charge_setting()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		echo json_encode(['code' => 200, 'result' => $this->setting_model->get_charge_setting()]);
+	}
+
+	public function set_charge_setting()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		$tax_percent = isset($body['tax_percent']) ? (float) $body['tax_percent'] : -1;
+		$service_percent = isset($body['service_percent']) ? (float) $body['service_percent'] : -1;
+		if ($tax_percent < 0 || $tax_percent > 100 || $service_percent < 0 || $service_percent > 100) {
+			echo json_encode(['code' => 0, 'result' => 'Persen PPN dan service harus di antara 0 dan 100']);
+			return;
+		}
+
+		if (isset($body['rounding_step']) && ((int) $body['rounding_step'] < 0 || (int) $body['rounding_step'] > 100000)) {
+			echo json_encode(['code' => 0, 'result' => 'Pembulatan harus di antara 0 dan 100000']);
+			return;
+		}
+
+		$ok = $this->setting_model->set_charge_setting(
+			!empty($body['tax_active']), $tax_percent, !empty($body['service_active']), $service_percent,
+			isset($body['rounding_step']) ? (int) $body['rounding_step'] : null
+		);
+		if (!$ok) {
+			echo json_encode(['code' => 0, 'result' => 'Gagal menyimpan pengaturan']);
+			return;
+		}
+		echo json_encode(['code' => 200, 'result' => $this->setting_model->get_charge_setting()]);
+	}
+
 	private function _post_body()
 	{
 		if ($this->input->method() !== 'post') {

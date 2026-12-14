@@ -138,6 +138,12 @@ class Cafe extends CI_Controller {
 				'transaction_cafe_id' => $result['transaction_cafe_id'],
 				'total_bill' => $result['total_bill'],
 				'member_discount' => $result['member_discount'],
+				'tax' => $result['tax'],
+				'service_charge' => $result['service_charge'],
+				'rounding' => $result['rounding'],
+				'promo_discount' => $result['promo_discount'],
+				'tax_percent' => $result['tax_percent'],
+				'service_percent' => $result['service_percent'],
 			]);
 		} else {
 			echo json_encode(['code' => 0, 'result' => 'Gagal menyimpan transaksi cafe']);

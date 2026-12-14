@@ -184,6 +184,74 @@ class Setting_model extends CI_Model {
         if ($success) $this->sync_category_meja($category_meja_id, 'delete');
         return $success;
     }
-}
 
-?>
+    // ---------------------------------------------------------------- PPN & service
+    // Disimpan di app_setting (lihat database/migration_tax_service.sql), diubah dari Developer
+    // Setting di aplikasi. Persen dihitung dari tagihan setelah diskon (promo/member), masing-masing
+    // terpisah (service tidak dikenakan pajak lagi).
+
+    public function get_charge_setting() {
+        $values = array(
+            'tax_active' => '0', 'tax_percent' => '10',
+            'service_active' => '0', 'service_percent' => '3',
+            'rounding_step' => '500',
+        );
+        foreach ($this->db->get('app_setting')->result() as $row) {
+            if (array_key_exists($row->setting_key, $values)) $values[$row->setting_key] = $row->setting_value;
+        }
+        return array(
+            'tax_active' => $values['tax_active'] === '1',
+            'tax_percent' => (float) $values['tax_percent'],
+            'service_active' => $values['service_active'] === '1',
+            'service_percent' => (float) $values['service_percent'],
+            'rounding_step' => max(0, (int) $values['rounding_step']),
+        );
+    }
+
+    public function set_charge_setting($tax_active, $tax_percent, $service_active, $service_percent, $rounding_step = null) {
+        $rows = array(
+            'tax_active' => $tax_active ? '1' : '0',
+            'tax_percent' => (string) (float) $tax_percent,
+            'service_active' => $service_active ? '1' : '0',
+            'service_percent' => (string) (float) $service_percent,
+        );
+        if ($rounding_step !== null) $rows['rounding_step'] = (string) max(0, (int) $rounding_step);
+        $this->db->trans_start();
+        foreach ($rows as $key => $value) {
+            $this->db->query(
+                'INSERT INTO app_setting (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)',
+                array($key, $value)
+            );
+        }
+        $this->db->trans_complete();
+        return $this->db->trans_status();
+    }
+
+    // persen yang BERLAKU sekarang: 0 kalau dimatikan
+    public function charge_rates() {
+        $s = $this->get_charge_setting();
+        return array(
+            'tax' => $s['tax_active'] ? $s['tax_percent'] : 0.0,
+            'service' => $s['service_active'] ? $s['service_percent'] : 0.0,
+            'rounding_step' => $s['rounding_step'],
+        );
+    }
+
+    // total dibulatkan ke ATAS ke kelipatan $step (0 = tanpa pembulatan): 400 -> 500, 700 -> 1000 (step 500).
+    // Mengembalikan selisihnya (pembulatan) dan total akhir.
+    public static function round_up_total($amount, $step) {
+        $amount = max(0, (int) $amount);
+        $step = (int) $step;
+        $total = $step > 0 ? (int) (ceil($amount / $step) * $step) : $amount;
+        return array('rounding' => $total - $amount, 'total' => $total);
+    }
+
+    // tax & service dari $base (nominal sesudah diskon), dibulatkan ke rupiah
+    public static function charges_for($base, $tax_rate, $service_rate) {
+        $base = max(0, (int) $base);
+        return array(
+            'tax' => (int) round($base * $tax_rate / 100),
+            'service' => (int) round($base * $service_rate / 100),
+        );
+    }
+}

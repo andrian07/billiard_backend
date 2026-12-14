@@ -55,7 +55,12 @@ class billing_model extends CI_Model {
             'sub_total' => (int) $row->transaction_sub_total,
             'discount' => (int) $row->transaction_discount,
             'tax' => (int) $row->transaction_tax,
+            'service_charge' => isset($row->transaction_service_charge) ? (int) $row->transaction_service_charge : 0,
+            'tax_percent' => isset($row->transaction_tax_percent) ? (float) $row->transaction_tax_percent : 0,
+            'service_percent' => isset($row->transaction_service_percent) ? (float) $row->transaction_service_percent : 0,
+            'member_discount' => isset($row->transaction_member_discount) ? (int) $row->transaction_member_discount : 0,
             'total_bill' => (int) $row->transaction_total_bill,
+            'rounding' => isset($row->transaction_rounding) ? (int) $row->transaction_rounding : 0,
             'table' => (int) $row->transaction_table,
             'table_category' => isset($row->transaction_table_category) ? $row->transaction_table_category : null,
             'status' => $row->transaction_status,
@@ -529,6 +534,10 @@ class billing_model extends CI_Model {
         if ($promo->ms_promo_tipe === 'Diskon') {
             return (int) round($total_bill * $promo->ms_promo_value / 100);
         }
+        // potongan rupiah, tidak lebih dari tagihannya
+        if ($promo->ms_promo_tipe === 'Nominal') {
+            return (int) min(max(0, (int) $promo->ms_promo_value), max(0, (int) $total_bill));
+        }
         if ($promo->ms_promo_tipe === 'Fix') {
             return (int) $promo->ms_promo_value;
         }
@@ -563,7 +572,9 @@ class billing_model extends CI_Model {
             'transaction_duration' => $data['duration'],
             'start_at' => !empty($data['start_at']) ? $data['start_at'] : null,
             'transaction_sub_total' => $data['sub_total'],
-            'transaction_discount' => $this->calculate_discount($data['promo_id'], $data['total_bill']),
+            // diskon promo yang sudah dihitung controller (dari tagihan SEBELUM diskon) dipakai apa adanya;
+            // tanpa itu, hitung dari total_bill seperti sebelumnya
+            'transaction_discount' => isset($data['discount']) ? (int) $data['discount'] : $this->calculate_discount($data['promo_id'], $data['total_bill']),
             'transaction_tax' => $data['tax'],
             'transaction_total_bill' => $data['total_bill'],
             'transaction_table' => $data['table'],
@@ -803,12 +814,22 @@ class billing_model extends CI_Model {
             // dibatasi minimal 0 supaya promo dengan nilai negatif tidak membuat tagihan minus (sistem "membayar" customer)
             $total_billing = max(0, (int) $promo->ms_promo_value);
             $total_transaksi = max(0, (int) $promo->ms_promo_value);
+            $fix_rates = $this->charge_rates();
 
             return array(
                 'total_billing' => $total_billing,
                 'total_promo' => 0,
                 'total_tax' => 0,
+                // harga promo Fix adalah harga akhir yang dibayar customer - tidak ditambah PPN/service
+                'total_service' => 0,
+                'tax_percent' => 0,
+                'service_percent' => 0,
+                // persen yang berlaku di Developer Setting (dipakai FE kalau kasir ganti ke promo non-Fix)
+                'tax_rate' => $fix_rates['tax'],
+                'service_rate' => $fix_rates['service'],
                 'total_pembulatan' => 0,
+                // promo Fix = harga akhir, tidak dibulatkan lagi
+                'rounding_step' => 0,
                 'total_transaksi' => $total_transaksi,
                 'promo_rejected_reason' => $promo_rejected_reason,
             );
@@ -816,21 +837,53 @@ class billing_model extends CI_Model {
 
         $total_billing = $this->calculate_billing($start_time, $end_time, $price_tier);
         $total_promo = $this->calculate_discount($promo_id, $total_billing);
-        $total_tax = 0;
 
+        // PPN & service dari tagihan setelah promo (persen dari Developer Setting, 0 kalau dimatikan).
         // dibatasi minimal 0 supaya diskon yang lebih besar dari tagihannya (mis. promo di atas 100%) tidak
-        // membuat total tagihan minus. Tidak ada pembulatan - total_transaksi persis subtotal - diskon + pajak.
-        // total_pembulatan tetap dikirim (selalu 0) supaya payload-nya tidak berubah bentuk untuk FE.
-        $total_transaksi = max(0, $total_billing - $total_promo + $total_tax);
+        // membuat total tagihan minus.
+        $rates = $this->charge_rates();
+        $base = max(0, $total_billing - $total_promo);
+        $charges = Setting_model::charges_for($base, $rates['tax'], $rates['service']);
+        $total_tax = $charges['tax'];
+        $total_service = $charges['service'];
+
+        // total (subtotal - diskon + PPN + service) dibulatkan ke atas ke kelipatan rounding_step
+        // (Developer Setting, bawaan 500); selisihnya dikirim sebagai total_pembulatan.
+        $rounded = Setting_model::round_up_total($base + $total_tax + $total_service, $rates['rounding_step']);
+        $total_transaksi = $rounded['total'];
 
         return array(
             'total_billing' => $total_billing,
             'total_promo' => $total_promo,
             'total_tax' => $total_tax,
-            'total_pembulatan' => 0,
+            'total_service' => $total_service,
+            'tax_percent' => $rates['tax'],
+            'service_percent' => $rates['service'],
+            'tax_rate' => $rates['tax'],
+            'service_rate' => $rates['service'],
+            'total_pembulatan' => $rounded['rounding'],
+            'rounding_step' => $rates['rounding_step'],
             'total_transaksi' => $total_transaksi,
             'promo_rejected_reason' => $promo_rejected_reason,
         );
+    }
+
+    // persen PPN/service yang berlaku sekarang (0 = dimatikan) - lihat Setting_model::charge_rates()
+    public function charge_rates() {
+        $this->load->model('setting_model');
+        return $this->setting_model->charge_rates();
+    }
+
+    // service, persen & potongan member ditulis terpisah dari insert di add_transaction() supaya payload
+    // yang disinkron ke onlinereport tidak berubah bentuk (lihat database/migration_tax_service.sql)
+    public function set_transaction_charges($transaction_id, $service_charge, $tax_percent, $service_percent, $rounding = 0) {
+        $this->db->where('transaction_id', $transaction_id);
+        return $this->db->update('transaction', array(
+            'transaction_service_charge' => (int) $service_charge,
+            'transaction_tax_percent' => (float) $tax_percent,
+            'transaction_service_percent' => (float) $service_percent,
+            'transaction_rounding' => (int) $rounding,
+        ));
     }
 }
 

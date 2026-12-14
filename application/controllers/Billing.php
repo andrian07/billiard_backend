@@ -616,6 +616,15 @@ class Billing extends CI_Controller {
 
         $table_row = $this->billing_model->get_table_by_id($table);
 
+        // PPN & service (persen dari Developer Setting) ikut dihitung ulang di calculate_price(); diisi
+        // dari sana, 0 kalau meja tidak punya sesi
+        $service = 0;
+        $tax_percent = 0;
+        $service_percent = 0;
+        $promo_discount = null;
+        $rounding = 0;
+        $rounding_step = 0;
+
         // nominal tagihan SELALU dihitung ulang oleh backend (tidak trust payload), untuk kedua mode.
         // mode diambil dari table_row->table_mode (state tersimpan di server), bukan dari transaction_mode
         // yang dikirim client, supaya client tidak bisa menghindari perhitungan ulang dengan mengaku mode lain.
@@ -642,7 +651,15 @@ class Billing extends CI_Controller {
 
             $sub_total = $price['total_billing'];
             $tax = $price['total_tax'];
+            $service = $price['total_service'];
+            $tax_percent = $price['tax_percent'];
+            $service_percent = $price['service_percent'];
+            // promo persen: diskon yang dicatat = nominal yang benar-benar dipotong dari subtotal. Promo Fix
+            // tetap memakai perhitungan lama di add_transaction()
+            if ($price['total_promo'] > 0) $promo_discount = $price['total_promo'];
             $total_bill = $price['total_transaksi'];
+            $rounding = $price['total_pembulatan'];
+            $rounding_step = $price['rounding_step'];
             // transaction_end_time (dan otomatis "Selesai"/"Durasi" di nota) ikut $billing_end_time
             // ini - bukan $end_time mentah dari client - supaya nota menampilkan jam akhir yang
             // BENAR-BENAR dipakai untuk menghitung tagihan. Untuk Timer yang overtime, ini artinya
@@ -662,8 +679,16 @@ class Billing extends CI_Controller {
                 echo json_encode(['code' => 0, 'result' => 'Member tidak ditemukan atau sudah tidak aktif']);
                 return;
             }
-            $member_discount = $this->master_model->member_discount_amount($member, $total_bill - $tax);
-            $total_bill = max(0, $total_bill - $member_discount);
+            $this->load->model('setting_model');
+            $member_base = $total_bill - $tax - $service - $rounding;
+            $member_discount = $this->master_model->member_discount_amount($member, $member_base);
+            // PPN & service dihitung ulang dari sisa setelah potongan member
+            $charges = Setting_model::charges_for(max(0, $member_base - $member_discount), $tax_percent, $service_percent);
+            $tax = $charges['tax'];
+            $service = $charges['service'];
+            $rounded = Setting_model::round_up_total(max(0, $member_base - $member_discount) + $tax + $service, $rounding_step);
+            $total_bill = $rounded['total'];
+            $rounding = $rounded['rounding'];
         }
 
         // use_saldo: potong total_bill dari saldo customer DI SINI juga (bukan setelah transaksi dibuat),
@@ -730,9 +755,10 @@ class Billing extends CI_Controller {
             'created_by' => $created_by,
             'paid_by' => $paid_by,
             'branch' => $branch,
-        ));
+        ) + ($promo_discount !== null ? array('discount' => $promo_discount) : array()));
 
         if ($transaction) {
+            $this->billing_model->set_transaction_charges($transaction['id'], $service, $tax_percent, $service_percent, $rounding);
             if ($member_id > 0) {
                 $this->billing_model->set_transaction_member($transaction['id'], $member_id, $member_discount);
             }
@@ -746,6 +772,11 @@ class Billing extends CI_Controller {
                 'transaction_inv' => $transaction['inv'],
                 'total_bill' => $total_bill,
                 'member_discount' => $member_discount,
+                'tax' => $tax,
+                'service_charge' => $service,
+                'rounding' => $rounding,
+                'tax_percent' => $tax_percent,
+                'service_percent' => $service_percent,
             ]);
         } else {
             // gagal menyimpan transaksi setelah meja terlanjur diklaim - kembalikan table_active supaya

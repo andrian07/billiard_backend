@@ -140,8 +140,10 @@ class Report extends CI_Controller {
 				),
 			);
 
-			$title = 'Laporan Transaksi Billing (' . $filter['date_from'] . ' s/d ' . $filter['date_to'] . ')';
-			$filename = 'Laporan_Billing_' . $filter['date_from'] . '_sd_' . $filter['date_to'];
+			$report_name = $filter['category'] !== '' ? $filter['category'] : 'Billing';
+			$title = 'Laporan Transaksi ' . $report_name . ' (' . $filter['date_from'] . ' s/d ' . $filter['date_to'] . ')';
+			$filename = 'Laporan_' . preg_replace('/[^A-Za-z0-9]+/', '_', $report_name) . '_'
+				. $filter['date_from'] . '_sd_' . $filter['date_to'];
 
 			if ($type === 'excel') {
 				$this->_export_excel($filename, $title, $headers, $rows, $footer, $number_columns);
@@ -359,6 +361,10 @@ class Report extends CI_Controller {
 			'date_to' => $date_to,
 			'customer_id' => !empty($body['customer_id']) ? (int) $body['customer_id'] : 0,
 			'paid_by' => !empty($body['paid_by']) ? (int) $body['paid_by'] : 0,
+			// laporan billing per kategori meja (nama, mis. "Badminton"): category = hanya kategori itu,
+			// exclude_category = semua kecuali kategori itu (Laporan Billing tanpa Badminton)
+			'category' => isset($body['category']) ? trim((string) $body['category']) : '',
+			'exclude_category' => isset($body['exclude_category']) ? trim((string) $body['exclude_category']) : '',
 		);
 	}
 

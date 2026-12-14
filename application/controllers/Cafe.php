@@ -47,6 +47,7 @@ class Cafe extends CI_Controller {
 		$table = !empty($body['table']) ? (int) $body['table'] : 0;
 		$tax = isset($body['tax']) ? (int) $body['tax'] : 0;
 		$discount_percent = isset($body['discount_percent']) ? (float) $body['discount_percent'] : 0;
+		$member_id = !empty($body['member_id']) ? (int) $body['member_id'] : 0;
 		$created_by = isset($body['created_by']) ? $body['created_by'] : '';
 		$paid_by = isset($body['paid_by']) ? (int) $body['paid_by'] : 0;
 		$items = isset($body['items']) && is_array($body['items']) ? $body['items'] : array();
@@ -110,6 +111,7 @@ class Cafe extends CI_Controller {
 			'table' => $table,
 			'tax' => $tax,
 			'discount_percent' => $discount_percent,
+			'member_id' => $member_id,
 			'created_by' => $created_by,
 			'paid_by' => $paid_by,
 			'items' => $items,
@@ -127,9 +129,16 @@ class Cafe extends CI_Controller {
 			echo json_encode(['code' => 0, 'result' => 'Customer tidak ditemukan']);
 		} else if ($result === 'CUSTOMER_REQUIRED') {
 			echo json_encode(['code' => 0, 'result' => 'customer_id wajib diisi untuk memotong saldo (use_saldo)']);
+		} else if ($result === 'MEMBER_NOT_FOUND') {
+			echo json_encode(['code' => 0, 'result' => 'Member tidak ditemukan atau sudah tidak aktif']);
 		} else if ($result) {
-			$transaction_cafe_id = $result['transaction_cafe_id'];
-			echo json_encode(['code' => 200, 'result' => 'Transaksi cafe berhasil disimpan', 'transaction_cafe_id' => $transaction_cafe_id]);
+			echo json_encode([
+				'code' => 200,
+				'result' => 'Transaksi cafe berhasil disimpan',
+				'transaction_cafe_id' => $result['transaction_cafe_id'],
+				'total_bill' => $result['total_bill'],
+				'member_discount' => $result['member_discount'],
+			]);
 		} else {
 			echo json_encode(['code' => 0, 'result' => 'Gagal menyimpan transaksi cafe']);
 		}

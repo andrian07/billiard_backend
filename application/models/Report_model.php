@@ -179,6 +179,17 @@ class Report_model extends CI_Model {
         $this->db->where('t.created_at <=', $range['end']);
         if (!empty($filter['customer_id'])) $this->db->where('t.transaction_customer_id', $filter['customer_id']);
         if (!empty($filter['paid_by'])) $this->db->where('t.paid_by', $filter['paid_by']);
+        // kategori meja disimpan per transaksi sebagai nama (transaction_table_category)
+        if (!empty($filter['category'])) {
+            $this->db->where('LOWER(t.transaction_table_category) =', strtolower($filter['category']));
+        }
+        if (!empty($filter['exclude_category'])) {
+            // transaksi lama tanpa kategori tetap masuk (bukan kategori yang dikecualikan)
+            $this->db->group_start()
+                ->where('t.transaction_table_category IS NULL', null, false)
+                ->or_where('LOWER(t.transaction_table_category) !=', strtolower($filter['exclude_category']))
+                ->group_end();
+        }
         $this->db->order_by('t.created_at', 'ASC');
         $query = $this->db->get();
 

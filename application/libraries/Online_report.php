@@ -29,9 +29,68 @@ class Online_report {
         $this->CI->load->database();
     }
 
-    private function url()
+    // URL di config/online_report.php - diatur dari halaman Sync Online (set_url()), opsional:
+    // kosong = sync online MATI (tidak dikirim, tidak diantrikan).
+    public function url()
     {
-        return $this->CI->config->item('online_report_url', 'online_report');
+        return trim((string) $this->CI->config->item('online_report_url', 'online_report'));
+    }
+
+    public function is_enabled()
+    {
+        return $this->url() !== '';
+    }
+
+    // Tulis URL baru ke baris $config['online_report_url'] di config/online_report.php (string kosong =
+    // matikan sync online). Ditulis lewat file sementara lalu rename, supaya file config tidak pernah
+    // setengah tertulis. return null kalau berhasil, atau pesan error.
+    public function set_url($url)
+    {
+        $path = APPPATH . 'config/online_report.php';
+        $content = @file_get_contents($path);
+        if ($content === false) return 'File config online_report.php tidak bisa dibaca';
+
+        $line = '$config[\'online_report_url\'] = ' . var_export(trim((string) $url), true) . ';';
+        // [^\r\n]* - file config pakai CRLF, jadi jangan bergantung pada $ di akhir baris
+        $pattern = '/^[ \t]*\$config\[\'online_report_url\'\][ \t]*=[^\r\n]*;/m';
+        if (preg_match($pattern, $content)) {
+            $content = preg_replace_callback($pattern, function () use ($line) { return $line; }, $content, 1);
+        } else {
+            $content = rtrim($content) . "\r\n\r\n" . $line . "\r\n";
+        }
+
+        $tmp = $path . '.tmp';
+        if (@file_put_contents($tmp, $content) === false || !@rename($tmp, $path)) {
+            @unlink($tmp);
+            return 'File config online_report.php tidak bisa ditulis (cek permission folder application/config)';
+        }
+        if (function_exists('opcache_invalidate')) @opcache_invalidate($path, true);
+        $this->CI->config->set_item('online_report_url', trim((string) $url));
+        $this->CI->config->config['online_report']['online_report_url'] = trim((string) $url);
+        return null;
+    }
+
+    // Cek apakah server online bisa dihubungi, tanpa mengirim data apa pun. Server yang menjawab
+    // apa saja (mis. 404/405 karena bukan POST) dianggap terjangkau - yang dicek hanya koneksinya.
+    public function test_connection($url)
+    {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, array(
+            CURLOPT_NOBODY => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT_MS => 5000,
+            CURLOPT_TIMEOUT_MS => 8000,
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
+        ));
+        curl_exec($ch);
+        $errno = curl_errno($ch);
+        $error = curl_error($ch);
+        $http_code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($errno !== 0) return array('success' => false, 'http_code' => 0, 'error' => $error);
+        return array('success' => $http_code > 0, 'http_code' => $http_code, 'error' => null);
     }
 
     private function api_key()
@@ -52,6 +111,8 @@ class Online_report {
     public function sync($table, $action, $id, $data = null)
     {
         try {
+            // URL online tidak diatur = sync online dimatikan: tidak dikirim, tidak diantrikan
+            if (!$this->is_enabled()) return;
             $this->retry_pending();
             $this->send($table, $action, $id, $data);
         } catch (\Throwable $e) {
@@ -184,6 +245,9 @@ class Online_report {
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CONNECTTIMEOUT_MS => self::CONNECT_TIMEOUT_MS,
             CURLOPT_TIMEOUT_MS => self::TOTAL_TIMEOUT_MS,
+            // server onlinereport pakai SSL self-signed (lihat config/online_report.php)
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
         ));
 
         $response = curl_exec($ch);

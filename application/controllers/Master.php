@@ -697,6 +697,143 @@ class Master extends CI_Controller {
 	}
 
 	/**
+	 * master member - lihat Master_model::member_discount_amount() untuk cara potongannya dihitung
+	 */
+	public function member_list()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		$page = !empty($body['page']) ? (int) $body['page'] : 1;
+		$per_page = !empty($body['per_page']) ? (int) $body['per_page'] : 20;
+		$search = isset($body['search']) ? trim($body['search']) : '';
+		$data = $this->master_model->get_member_list($page, $per_page, $search);
+		echo json_encode($data);
+	}
+
+	public function member_list_no_pagging()
+	{
+		$data = $this->master_model->get_member_list_no_pagging();
+		echo json_encode($data);
+	}
+
+	// Return pesan error, atau null kalau valid
+	private function _validate_member_discount($type, $value) {
+		if (!in_array($type, array('Persen', 'Rupiah'), true)) {
+			return 'member_discount_type harus Persen atau Rupiah';
+		}
+		if (!is_numeric($value) || (int) $value < 0) {
+			return 'member_discount_value harus angka 0 atau lebih';
+		}
+		if ($type === 'Persen' && (int) $value > 100) {
+			return 'member_discount_value untuk tipe Persen harus antara 0-100';
+		}
+		return null;
+	}
+
+	public function add_member()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		$name = isset($body['member_name']) ? $this->_normalize_name($body['member_name']) : '';
+		$phone = isset($body['member_phone']) ? trim($body['member_phone']) : '';
+		$type = isset($body['member_discount_type']) ? $body['member_discount_type'] : '';
+		$value = isset($body['member_discount_value']) ? $body['member_discount_value'] : '';
+
+		if ($name === '' || $type === '' || $value === '') {
+			echo json_encode(['code' => 0, 'result' => 'member_name, member_discount_type, member_discount_value wajib diisi']);
+			return;
+		}
+		$error = $this->_validate_member_discount($type, $value);
+		if ($error !== null) {
+			echo json_encode(['code' => 0, 'result' => $error]);
+			return;
+		}
+		if ($this->master_model->is_member_phone_exists($phone)) {
+			echo json_encode(['code' => 0, 'result' => 'No. HP sudah dipakai member lain']);
+			return;
+		}
+
+		$member_id = $this->master_model->add_member($name, $phone, $type, (int) $value);
+		if ($member_id) {
+			echo json_encode(['code' => 200, 'result' => 'Member berhasil ditambahkan', 'member_id' => $member_id]);
+		} else {
+			echo json_encode(['code' => 0, 'result' => 'Gagal menambahkan member']);
+		}
+	}
+
+	public function edit_member()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		$member_id = isset($body['member_id']) ? (int) $body['member_id'] : 0;
+		if ($member_id <= 0) {
+			echo json_encode(['code' => 0, 'result' => 'member_id wajib diisi']);
+			return;
+		}
+		$existing = $this->master_model->get_member_by_id($member_id);
+		if (!$existing || $existing->member_active !== 'Y') {
+			echo json_encode(['code' => 0, 'result' => 'Member tidak ditemukan']);
+			return;
+		}
+
+		$data = array();
+		if (!empty($body['member_name'])) $data['member_name'] = $this->_normalize_name($body['member_name']);
+		if (isset($body['member_phone'])) {
+			$phone = trim($body['member_phone']);
+			if ($this->master_model->is_member_phone_exists($phone, $member_id)) {
+				echo json_encode(['code' => 0, 'result' => 'No. HP sudah dipakai member lain']);
+				return;
+			}
+			$data['member_phone'] = $phone !== '' ? $phone : null;
+		}
+		if (isset($body['member_discount_type']) || isset($body['member_discount_value'])) {
+			// tipe & nilai divalidasi berpasangan - kalau cuma salah satu yang dikirim, pasangannya
+			// diambil dari data tersimpan, supaya mis. ganti ke Persen dengan nilai lama 50000 ditolak
+			$type = isset($body['member_discount_type']) ? $body['member_discount_type'] : $existing->member_discount_type;
+			$value = isset($body['member_discount_value']) ? $body['member_discount_value'] : $existing->member_discount_value;
+			$error = $this->_validate_member_discount($type, $value);
+			if ($error !== null) {
+				echo json_encode(['code' => 0, 'result' => $error]);
+				return;
+			}
+			$data['member_discount_type'] = $type;
+			$data['member_discount_value'] = (int) $value;
+		}
+
+		if (empty($data)) {
+			echo json_encode(['code' => 0, 'result' => 'Tidak ada data yang diubah']);
+			return;
+		}
+
+		if ($this->master_model->edit_member($member_id, $data)) {
+			echo json_encode(['code' => 200, 'result' => 'Member berhasil diubah']);
+		} else {
+			echo json_encode(['code' => 0, 'result' => 'Gagal mengubah member']);
+		}
+	}
+
+	public function delete_member()
+	{
+		$body = $this->_post_body();
+		if ($body === null) return;
+
+		$member_id = isset($body['member_id']) ? (int) $body['member_id'] : 0;
+		if ($member_id <= 0) {
+			echo json_encode(['code' => 0, 'result' => 'member_id wajib diisi']);
+			return;
+		}
+
+		if ($this->master_model->delete_member($member_id)) {
+			echo json_encode(['code' => 200, 'result' => 'Member berhasil dihapus']);
+		} else {
+			echo json_encode(['code' => 0, 'result' => 'Gagal menghapus member']);
+		}
+	}
+
+	/**
 	 * End Master Promo
 	 */
 

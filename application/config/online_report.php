@@ -10,7 +10,11 @@ defined('BASEPATH') OR exit('No direct script access allowed');
 // dipakai untuk instance lokal (http://[::1]/onlinereport_v2/sync/receive) selama development, tapi
 // sekarang production memakai server terpisah ini. Server ini pakai SSL self-signed, makanya
 // Online_report::request() menonaktifkan verifikasi cert (lihat catatan di sana).
-//$config['online_report_url'] = 'https://ipocket.server-awa.com/sync/receive';
+// Contoh: 'https://ipocket.server-awa.com/sync/receive'
+//
+// OPSIONAL - kosong = sync online mati. Baris di bawah ini ditulis ulang otomatis dari halaman
+// Sync Online di aplikasi (Online_report::set_url()); boleh juga diedit manual.
+$config['online_report_url'] = '';
 
 // harus SAMA PERSIS dengan $config['sync_api_key'] di
 // onlinereport_v2/application/config/sync.php - dikirim lewat header X-Sync-Api-Key di setiap request

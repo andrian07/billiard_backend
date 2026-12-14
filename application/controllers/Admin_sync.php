@@ -100,6 +100,61 @@ class Admin_sync extends CI_Controller {
         echo json_encode(['code' => 200, 'result' => $data]);
     }
 
+    // URL server online (config/online_report.php) - opsional, kosong = sync online mati.
+    // body: { user_id }
+    public function online_setting()
+    {
+        $body = $this->_post_body();
+        if ($body === null) return;
+        if (!$this->_require_owner($body)) return;
+
+        echo json_encode(['code' => 200, 'result' => array(
+            'online_url' => $this->online_report->url(),
+            'enabled' => $this->online_report->is_enabled(),
+        )]);
+    }
+
+    // body: { user_id, online_url } - online_url kosong = matikan sync online
+    public function set_online_url()
+    {
+        $body = $this->_post_body();
+        if ($body === null) return;
+        if (!$this->_require_owner($body)) return;
+
+        $url = isset($body['online_url']) ? trim((string) $body['online_url']) : '';
+        if ($url !== '' && !preg_match('#^https?://[^\s]+$#i', $url)) {
+            echo json_encode(['code' => 0, 'result' => 'URL harus diawali http:// atau https://']);
+            return;
+        }
+
+        $error = $this->online_report->set_url($url);
+        if ($error !== null) {
+            echo json_encode(['code' => 0, 'result' => $error]);
+            return;
+        }
+        echo json_encode(['code' => 200, 'result' => $url !== ''
+            ? 'URL online disimpan - sync online aktif'
+            : 'URL online dikosongkan - sync online dimatikan']);
+    }
+
+    // Cek koneksi ke URL (yang diketik, belum tentu disimpan) tanpa mengirim data.
+    // body: { user_id, online_url }
+    public function test_online_url()
+    {
+        $body = $this->_post_body();
+        if ($body === null) return;
+        if (!$this->_require_owner($body)) return;
+
+        $url = isset($body['online_url']) ? trim((string) $body['online_url']) : '';
+        if (!preg_match('#^https?://[^\s]+$#i', $url)) {
+            echo json_encode(['code' => 0, 'result' => 'URL harus diawali http:// atau https://']);
+            return;
+        }
+
+        $result = $this->online_report->test_connection($url);
+        echo json_encode(['code' => 200, 'result' => $result]);
+    }
+
     // Coba kirim ulang SATU item antrian (dipanggil satu-per-satu oleh Flutter saat tombol "Update
     // Semua" ditekan, supaya progress per-item bisa ditampilkan). body: { user_id, queue_id }
     public function retry_queue_item()

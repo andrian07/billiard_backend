@@ -467,6 +467,134 @@ class master_model extends CI_Model {
     }
 
     /**
+     * Member - pelanggan tetap dengan potongan tetap, Persen (0-100) atau Rupiah (nominal).
+     * Terpisah dari ms_customer (customer GameOn yang disinkron dari luar, punya saldo/poin/PIN).
+     * Dihapus = soft delete (member_active 'N'), sama seperti promo.
+     */
+    private function map_member($row) {
+        return array(
+            'id' => (int) $row->member_id,
+            'name' => $row->member_name,
+            'phone' => $row->member_phone,
+            'discount_type' => $row->member_discount_type,
+            'discount_value' => (int) $row->member_discount_value,
+        );
+    }
+
+    public function get_member_list($page = 1, $per_page = 20, $search = '') {
+        $page = max(1, (int) $page);
+        $per_page = max(1, (int) $per_page);
+        $offset = ($page - 1) * $per_page;
+
+        $apply_filter = function () use ($search) {
+            $this->db->where('member_active', 'Y');
+            if ($search !== '') {
+                $this->db->group_start();
+                $this->db->like('member_name', $search);
+                $this->db->or_like('member_phone', $search);
+                $this->db->group_end();
+            }
+        };
+
+        $apply_filter();
+        $total_items = (int) $this->db->count_all_results('ms_member');
+        $total_pages = $total_items > 0 ? (int) ceil($total_items / $per_page) : 0;
+
+        $apply_filter();
+        $this->db->order_by('member_name', 'ASC');
+        $this->db->limit($per_page, $offset);
+        $query = $this->db->get('ms_member');
+
+        $data = array();
+        foreach ($query->result() as $row) {
+            $data[] = $this->map_member($row);
+        }
+
+        return array(
+            'data' => $data,
+            'pagination' => array(
+                'current_page' => $page,
+                'per_page' => $per_page,
+                'total_items' => $total_items,
+                'total_pages' => $total_pages,
+                'has_next_page' => $page < $total_pages,
+                'has_prev_page' => $page > 1,
+            ),
+        );
+    }
+
+    public function get_member_list_no_pagging() {
+        $this->db->where('member_active', 'Y');
+        $this->db->order_by('member_name', 'ASC');
+        $query = $this->db->get('ms_member');
+
+        $data = array();
+        foreach ($query->result() as $row) {
+            $data[] = $this->map_member($row);
+        }
+        return $data;
+    }
+
+    public function add_member($name, $phone, $discount_type, $discount_value) {
+        $this->db->insert('ms_member', array(
+            'member_name' => $name,
+            'member_phone' => $phone !== '' ? $phone : null,
+            'member_discount_type' => $discount_type,
+            'member_discount_value' => $discount_value,
+            'member_active' => 'Y',
+        ));
+        return $this->db->insert_id();
+    }
+
+    public function get_member_by_id($member_id) {
+        $this->db->where('member_id', $member_id);
+        return $this->db->get('ms_member')->row();
+    }
+
+    // dipakai saat pembayaran - member yang sudah dihapus (nonaktif) tidak boleh dapat potongan lagi
+    public function get_active_member($member_id) {
+        if (empty($member_id)) return null;
+        $this->db->where('member_id', (int) $member_id);
+        $this->db->where('member_active', 'Y');
+        return $this->db->get('ms_member')->row();
+    }
+
+    public function edit_member($member_id, $data) {
+        if (!$this->get_member_by_id($member_id)) return false;
+        $this->db->where('member_id', $member_id);
+        return $this->db->update('ms_member', $data);
+    }
+
+    public function delete_member($member_id) {
+        if (!$this->get_member_by_id($member_id)) return false;
+        $this->db->where('member_id', $member_id);
+        return $this->db->update('ms_member', array('member_active' => 'N'));
+    }
+
+    public function is_member_phone_exists($phone, $exclude_id = null) {
+        if ($phone === '' || $phone === null) return false;
+        $this->db->where('member_phone', $phone);
+        $this->db->where('member_active', 'Y');
+        if ($exclude_id) $this->db->where('member_id !=', $exclude_id);
+        return $this->db->count_all_results('ms_member') > 0;
+    }
+
+    // Nominal potongan member dari $amount (tagihan SETELAH promo/diskon, sebelum pajak). Dibatasi
+    // 0..$amount supaya potongan tidak pernah membuat tagihan minus. Rumus yang sama dipakai FE
+    // untuk pratinjau (Member.discountFor) - server tetap yang menentukan nominal yang tersimpan.
+    public function member_discount_amount($member, $amount) {
+        $amount = max(0, (int) $amount);
+        if (!$member || $amount === 0) return 0;
+
+        $value = max(0, (int) $member->member_discount_value);
+        $discount = $member->member_discount_type === 'Persen'
+            ? (int) round($amount * min($value, 100) / 100)
+            : $value;
+
+        return min($discount, $amount);
+    }
+
+    /**
      * Cafe Promo - beda dari ms_promo (billing): satu promo cafe menempel ke satu/lebih
      * produk (ms_promo_cafe_product) sekaligus, dan tipe/value-nya langsung menentukan
      * HARGA JUAL produk itu (bukan diskon dari total transaksi). Dipakai Master_model::

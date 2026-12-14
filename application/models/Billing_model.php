@@ -593,6 +593,16 @@ class billing_model extends CI_Model {
         return array('id' => $transaction_id, 'inv' => $insert['transaction_inv']);
     }
 
+    // Kolom member ditulis terpisah dari insert di add_transaction() supaya payload yang disinkron ke
+    // onlinereport tidak berubah bentuk (lihat database/migration_member.sql).
+    public function set_transaction_member($transaction_id, $member_id, $member_discount) {
+        $this->db->where('transaction_id', $transaction_id);
+        return $this->db->update('transaction', array(
+            'transaction_member_id' => (int) $member_id,
+            'transaction_member_discount' => (int) $member_discount,
+        ));
+    }
+
     public function cancel_table($table_id, $created_by, $paid_by, $branch = 1) {
         $table = $this->get_table_by_id($table_id);
         if (!$table) return false;

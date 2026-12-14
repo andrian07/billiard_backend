@@ -479,6 +479,22 @@ class cafe_model extends CI_Model {
         $tax = (int) $data['tax'];
         $total_bill = $sub_total - $discount_amount + $tax;
 
+        // potongan member - SETELAH promo cafe (sudah masuk sub_total) & diskon %, dari sisa tagihan
+        // sebelum pajak (lihat Master_model::member_discount_amount()). Dihitung sebelum cek saldo,
+        // supaya saldo yang dicek/dipotong sudah nominal akhir.
+        $member_id = !empty($data['member_id']) ? (int) $data['member_id'] : 0;
+        $member_discount = 0;
+        if ($member_id > 0) {
+            $this->load->model('master_model');
+            $member = $this->master_model->get_active_member($member_id);
+            if (!$member) {
+                $this->db->trans_complete();
+                return 'MEMBER_NOT_FOUND';
+            }
+            $member_discount = $this->master_model->member_discount_amount($member, $sub_total - $discount_amount);
+            $total_bill = max(0, $total_bill - $member_discount);
+        }
+
         // payment_id yang payment_name-nya "Potong Saldo" otomatis memotong total_bill dari saldo customer
         // (ms_customer.customer_saldo), dicek dulu sebelum transaksi dibuat
         $payment = !empty($data['payment_id']) ? $this->db->where('payment_id', $data['payment_id'])->get('ms_payment')->row() : null;
@@ -524,6 +540,16 @@ class cafe_model extends CI_Model {
         );
         $this->db->insert('transaction_cafe', $header);
         $transaction_cafe_id = $this->db->insert_id();
+
+        // kolom member ditulis terpisah dari $header supaya payload yang disinkron ke onlinereport
+        // tidak berubah bentuk (lihat database/migration_member.sql)
+        if ($member_id > 0) {
+            $this->db->where('transaction_cafe_id', $transaction_cafe_id);
+            $this->db->update('transaction_cafe', array(
+                'transaction_cafe_member_id' => $member_id,
+                'transaction_cafe_member_discount' => $member_discount,
+            ));
+        }
 
         $transaction_cafe_detail_ids = array();
         $addon_sync_rows = array();
@@ -662,6 +688,8 @@ class cafe_model extends CI_Model {
         return array(
             'transaction_cafe_id' => (int) $transaction_cafe_id,
             'transaction_cafe_detail_ids' => $transaction_cafe_detail_ids,
+            'total_bill' => $total_bill,
+            'member_discount' => $member_discount,
         );
     }
 

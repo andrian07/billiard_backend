@@ -18,6 +18,7 @@ class Billing extends CI_Controller {
 		$this->load->library('gameon');
 		$this->load->model('billing_model');
 		$this->load->model('master_model');
+		$this->load->model('relay_model');
 		$this->load->helper(array('url', 'html'));
 		date_default_timezone_set('Asia/Jakarta');
 	}
@@ -183,22 +184,12 @@ class Billing extends CI_Controller {
     }
 
     // sinkronkan ulang relay fisik semua meja sesuai table_active di DB (mis. setelah reader/listrik
-    // restart, relay fisik bisa tidak sinkron dengan status meja di sistem). Diproses berurutan meja 1
-    // sampai selesai (urut table_id), dengan jeda 2 detik antar meja supaya reader tidak kebanjiran
-    // sinyal sekaligus - karena itu response baru balik setelah semua meja selesai diproses.
+    // restart, relay fisik bisa tidak sinkron dengan status meja di sistem). Perintahnya masuk antrian
+    // relay_command, dijalankan berurutan oleh program reader (lihat Relay_model).
     public function reset_lampu()
     {
-        $tables = $this->billing_model->get_table_list_ordered();
-
-        $last_index = count($tables) - 1;
-        foreach ($tables as $index => $table) {
-            $status = ((int) $table->table_active) === 1 ? 'on' : 'off';
-            $this->_write_relay_signal($table->relay_number, $status);
-
-            if ($index < $last_index) sleep(2);
-        }
-
-        echo json_encode(['code' => 200, 'result' => 'Reset lampu selesai']);
+        $this->relay_model->enqueue_actual_states('reset');
+        echo json_encode(['code' => 200, 'result' => 'Perintah reset lampu dikirim ke box relay']);
     }
 
     // dipanggil dari FE saat countdown meja mode Timer mencapai 0 - hanya
@@ -660,6 +651,21 @@ class Billing extends CI_Controller {
             $end_time = $billing_end_time;
         }
 
+        // potongan member - diterapkan SETELAH promo, dari sisa tagihan sebelum pajak (lihat
+        // Master_model::member_discount_amount()). Dihitung di sini sebelum potong saldo, supaya
+        // saldo yang dipotong sudah nominal akhir.
+        $member_id = !empty($body['transaction_member_id']) ? (int) $body['transaction_member_id'] : 0;
+        $member_discount = 0;
+        if ($member_id > 0) {
+            $member = $this->master_model->get_active_member($member_id);
+            if (!$member) {
+                echo json_encode(['code' => 0, 'result' => 'Member tidak ditemukan atau sudah tidak aktif']);
+                return;
+            }
+            $member_discount = $this->master_model->member_discount_amount($member, $total_bill - $tax);
+            $total_bill = max(0, $total_bill - $member_discount);
+        }
+
         // use_saldo: potong total_bill dari saldo customer DI SINI juga (bukan setelah transaksi dibuat),
         // supaya kalau saldonya ternyata kurang, tidak ada transaksi yang keburu tercatat sama sekali.
         // Kecukupan saldo divalidasi ke gameon (source kebenaran saldo customer - billing_api tidak lagi
@@ -727,6 +733,9 @@ class Billing extends CI_Controller {
         ));
 
         if ($transaction) {
+            if ($member_id > 0) {
+                $this->billing_model->set_transaction_member($transaction['id'], $member_id, $member_discount);
+            }
             $this->billing_model->clear_table($table);
             if ($table_row) $this->_write_relay_signal($table_row->relay_number, 'off');
 
@@ -735,6 +744,8 @@ class Billing extends CI_Controller {
                 'result' => 'Pembayaran berhasil disimpan',
                 'transaction_id' => $transaction['id'],
                 'transaction_inv' => $transaction['inv'],
+                'total_bill' => $total_bill,
+                'member_discount' => $member_discount,
             ]);
         } else {
             // gagal menyimpan transaksi setelah meja terlanjur diklaim - kembalikan table_active supaya
@@ -831,25 +842,12 @@ class Billing extends CI_Controller {
         return 1;
     }
 
-    // sinyal relay untuk reader.exe (folder reader/, dipantau software relay eksternal di cabang) - file
-    // kosong, nama file sendiri yang jadi sinyal ({relay_number}on.txt / {relay_number}off.txt)
+    // perintah relay masuk antrian relay_command, dijalankan program reader baru
+    // (di dalam aplikasi kasir Windows, lib/services/relay) yang memegang COM port box Arduino - menggantikan file sinyal
+    // {relay}on.txt/{relay}off.txt untuk reader.exe lama
     private function _write_relay_signal($relay_number, $status)
     {
-        $relay_number = (int) $relay_number;
-        if ($relay_number <= 0) return;
-
-        $dir = FCPATH . 'reader/';
-        if (!is_dir($dir)) mkdir($dir, 0755, true);
-
-        $path = $dir . $relay_number . $status . '.txt';
-        // hapus dulu file sinyal lama kalau masih ada (mis. dari toggle sebelumnya yang belum sempat
-        // dibaca/dihapus reader relay) sebelum ditulis ulang - langsung timpa lewat file_put_contents
-        // bisa gagal "Permission denied" kalau file lama itu punya owner/permission beda
-        if (file_exists($path)) {
-            @unlink($path);
-        }
-
-        file_put_contents($path, '');
+        $this->relay_model->enqueue($relay_number, $status, 'billing');
     }
 
 }

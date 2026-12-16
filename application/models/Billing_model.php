@@ -704,19 +704,19 @@ class billing_model extends CI_Model {
             $total_minutes = 0;
         }
 
+        // durasi dipecah per blok selama minute_step menit (dihitung dari jam mulai sesi), dan SETIAP blok
+        // memakai harga per jam pada saat blok itu DIMULAI - walau blok menyeberang jam pergantian tarif
+        // (mis. blok 18:57-19:03 tetap tarif jam 18:xx). Dengan minute_step=1 hasilnya sama dengan hitungan
+        // per menit, karena satu menit tidak pernah menyeberang jam.
         $total = 0;
         $cursor_ts = $start_ts;
-        $minutes_left = $total_minutes;
-        while ($minutes_left > 0) {
-            $hour_start = mktime((int) date('G', $cursor_ts), 0, 0, (int) date('n', $cursor_ts), (int) date('j', $cursor_ts), (int) date('Y', $cursor_ts));
-            $minute_into_hour = (int) floor(($cursor_ts - $hour_start) / 60);
-            $minutes_in_hour = min(60 - $minute_into_hour, $minutes_left);
-
+        $blocks_left = (int) ($total_minutes / $minute_step);
+        while ($blocks_left > 0) {
             $price_per_hour = $this->get_price_per_hour(date('l', $cursor_ts), (int) date('G', $cursor_ts), $price_tier);
-            $total += ($price_per_hour / 60) * $minutes_in_hour;
+            $total += ($price_per_hour / 60) * $minute_step;
 
-            $cursor_ts += $minutes_in_hour * 60;
-            $minutes_left -= $minutes_in_hour;
+            $cursor_ts += $minute_step * 60;
+            $blocks_left--;
         }
 
         return (int) round($total);
@@ -877,13 +877,21 @@ class billing_model extends CI_Model {
     // service, persen & potongan member ditulis terpisah dari insert di add_transaction() supaya payload
     // yang disinkron ke onlinereport tidak berubah bentuk (lihat database/migration_tax_service.sql)
     public function set_transaction_charges($transaction_id, $service_charge, $tax_percent, $service_percent, $rounding = 0) {
-        $this->db->where('transaction_id', $transaction_id);
-        return $this->db->update('transaction', array(
+        // hanya menulis kolom yang ADA di database (kolom ini baru lewat migration_tax_service.sql /
+        // migration_rounding.sql) - kalau belum dimigrasi dilewati, bukan error
+        $values = array(
             'transaction_service_charge' => (int) $service_charge,
             'transaction_tax_percent' => (float) $tax_percent,
             'transaction_service_percent' => (float) $service_percent,
             'transaction_rounding' => (int) $rounding,
-        ));
+        );
+        foreach (array_keys($values) as $field) {
+            if (!$this->db->field_exists($field, 'transaction')) unset($values[$field]);
+        }
+        if (empty($values)) return true;
+
+        $this->db->where('transaction_id', $transaction_id);
+        return $this->db->update('transaction', $values);
     }
 }
 

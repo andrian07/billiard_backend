@@ -187,8 +187,8 @@ class Setting_model extends CI_Model {
 
     // ---------------------------------------------------------------- PPN & service
     // Disimpan di app_setting (lihat database/migration_tax_service.sql), diubah dari Developer
-    // Setting di aplikasi. Persen dihitung dari tagihan setelah diskon (promo/member), masing-masing
-    // terpisah (service tidak dikenakan pajak lagi).
+    // Setting di aplikasi. Service dihitung dari tagihan setelah diskon (promo/member), lalu PPN dihitung
+    // dari tagihan + service (lihat charges_for).
 
     public function get_charge_setting() {
         $values = array(
@@ -246,12 +246,14 @@ class Setting_model extends CI_Model {
         return array('rounding' => $total - $amount, 'total' => $total);
     }
 
-    // tax & service dari $base (nominal sesudah diskon), dibulatkan ke rupiah
+    // service dihitung dari $base (nominal sesudah diskon), LALU PPN dihitung dari $base + service
+    // (service dimasukkan dulu baru kena PPN). Keduanya dibulatkan ke rupiah.
     public static function charges_for($base, $tax_rate, $service_rate) {
         $base = max(0, (int) $base);
+        $service = (int) round($base * $service_rate / 100);
         return array(
-            'tax' => (int) round($base * $tax_rate / 100),
-            'service' => (int) round($base * $service_rate / 100),
+            'tax' => (int) round(($base + $service) * $tax_rate / 100),
+            'service' => $service,
         );
     }
 }

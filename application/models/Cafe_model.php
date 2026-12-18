@@ -802,6 +802,12 @@ class cafe_model extends CI_Model {
                 $this->db->trans_complete();
                 return false;
             }
+            // pesanan lama belum punya paket tapi sekarang dikirim paketnya: simpan (tidak menimpa yang sudah ada)
+            if (!empty($data['promo_cafe_id']) && $this->db->field_exists('keep_transaction_promo_cafe_id', 'keep_transaction')
+                && empty($exists->keep_transaction_promo_cafe_id)) {
+                $this->db->where('keep_transaction_id', $keep_transaction_id)
+                    ->update('keep_transaction', array('keep_transaction_promo_cafe_id' => (int) $data['promo_cafe_id']));
+            }
         } else {
             $header = array(
                 'keep_transaction_inv' => $this->generate_keep_transaction_inv(),
@@ -815,6 +821,10 @@ class cafe_model extends CI_Model {
                 'keep_transaction_status' => 'Keep',
                 'created_by' => $data['created_by'],
             );
+            // kolom baru - dilewati kalau migrasi database belum dijalankan supaya keep tidak error
+            if (!empty($data['promo_cafe_id']) && $this->db->field_exists('keep_transaction_promo_cafe_id', 'keep_transaction')) {
+                $header['keep_transaction_promo_cafe_id'] = (int) $data['promo_cafe_id'];
+            }
             $this->db->insert('keep_transaction', $header);
             $keep_transaction_id = $this->db->insert_id();
         }
@@ -930,6 +940,7 @@ class cafe_model extends CI_Model {
             'customer_id' => $row->keep_transaction_customer_id !== null ? (int) $row->keep_transaction_customer_id : null,
             'payment_id' => (int) $row->keep_transaction_payment_id,
             'promo_id' => (int) $row->keep_transaction_promo_id,
+            'promo_cafe_id' => isset($row->keep_transaction_promo_cafe_id) ? (int) $row->keep_transaction_promo_cafe_id : 0,
             'sub_total' => (int) $row->keep_transaction_sub_total,
             'discount' => (int) $row->keep_transaction_discount,
             'tax' => (int) $row->keep_transaction_tax,

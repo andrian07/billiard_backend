@@ -159,6 +159,8 @@ class Cafe extends CI_Controller {
 		$name = isset($body['name']) ? trim($body['name']) : '';
 		$customer_id = !empty($body['customer_id']) ? (int) $body['customer_id'] : 0;
 		$promo_id = !empty($body['promo_id']) ? (int) $body['promo_id'] : 0;
+		// promo cafe tipe Paket yang dipilih di POS - disimpan supaya harga paket tetap berlaku saat pesanan dimuat lagi
+		$promo_cafe_id = !empty($body['promo_cafe_id']) ? (int) $body['promo_cafe_id'] : 0;
 		$payment_id = !empty($body['payment_id']) ? (int) $body['payment_id'] : 0;
 		$table = !empty($body['table']) ? (int) $body['table'] : 0;
 		$tax = isset($body['tax']) ? (int) $body['tax'] : 0;
@@ -210,6 +212,7 @@ class Cafe extends CI_Controller {
 			'name' => $name,
 			'customer_id' => $customer_id,
 			'promo_id' => $promo_id,
+			'promo_cafe_id' => $promo_cafe_id,
 			'payment_id' => $payment_id,
 			'table' => $table,
 			'tax' => $tax,

@@ -86,3 +86,8 @@ INSERT INTO `role_access` (`role_id`, `menu_id`, `can_view`, `can_add`, `can_edi
 SELECT 1, m.`menu_id`, 'Y', 'Y', 'Y', 'Y' FROM `ms_menu` m
 WHERE m.`menu_code` = 'master_payment'
   AND NOT EXISTS (SELECT 1 FROM `role_access` r WHERE r.`role_id` = 1 AND r.`menu_id` = m.`menu_id`);
+
+-- ---- Paket promo tersimpan di pesanan tertunda (keep) ------------------------
+SET @db = DATABASE();
+SET @q = IF((SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'keep_transaction' AND COLUMN_NAME = 'keep_transaction_promo_cafe_id') = 0, 'ALTER TABLE `keep_transaction` ADD COLUMN `keep_transaction_promo_cafe_id` INT NULL', 'SELECT 1');
+PREPARE s FROM @q; EXECUTE s; DEALLOCATE PREPARE s;

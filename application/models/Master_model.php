@@ -770,6 +770,36 @@ class master_model extends CI_Model {
         return array_map(function ($r) { return (int) $r->product_id; }, $rows);
     }
 
+    // Promo tipe Paket: harga paket tidak boleh melebihi total harga normal isinya (qty x harga produk),
+    // kalau tidak paket justru lebih mahal dari beli satuan dan potongannya selalu 0.
+    // $product_ids null = pakai isi paket yang sudah tersimpan ($promo_cafe_id, untuk edit tanpa ganti produk).
+    // return: pesan error, atau null kalau valid / bukan tipe Paket.
+    public function get_paket_price_error($tipe, $value, $product_ids, $qty_map = array(), $promo_cafe_id = null) {
+        if ($tipe !== 'Paket') return null;
+
+        if ($product_ids === null) {
+            if (!$promo_cafe_id) return null;
+            $rows = $this->db->where('ms_promo_cafe_id', $promo_cafe_id)->get('ms_promo_cafe_product')->result();
+            $product_ids = array();
+            foreach ($rows as $r) {
+                $product_ids[] = (int) $r->product_id;
+                if (empty($qty_map[(int) $r->product_id])) $qty_map[(int) $r->product_id] = max(1, (int) $r->qty);
+            }
+        }
+        if (empty($product_ids)) return null;
+
+        $products = $this->db->select('product_id, product_price')->where_in('product_id', $product_ids)->get('ms_product')->result();
+        $total = 0;
+        foreach ($products as $p) {
+            $qty = isset($qty_map[(int) $p->product_id]) ? max(1, (int) $qty_map[(int) $p->product_id]) : 1;
+            $total += (int) $p->product_price * $qty;
+        }
+        if ((int) $value > $total) {
+            return 'Harga paket (Rp ' . number_format((int) $value, 0, ',', '.') . ') tidak boleh melebihi total harga item (Rp ' . number_format($total, 0, ',', '.') . ')';
+        }
+        return null;
+    }
+
     public function add_promo_cafe($name, $tipe, $value, $product_ids, $qty_map = array()) {
         $this->db->trans_start();
         $this->db->insert('ms_promo_cafe', array(

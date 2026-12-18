@@ -1034,6 +1034,11 @@ class Master extends CI_Controller {
 		}
 
 		$qty_map = $this->_parse_product_qty(isset($body['product_qty']) ? $body['product_qty'] : null);
+		$paket_error = $this->master_model->get_paket_price_error($tipe, $value, $product_ids, $qty_map);
+		if ($paket_error !== null) {
+			echo json_encode(['code' => 0, 'result' => $paket_error]);
+			return;
+		}
 		$promo_cafe_id = $this->master_model->add_promo_cafe($name, $tipe, (int) $value, $product_ids, $qty_map);
 		if ($promo_cafe_id) {
 			echo json_encode(['code' => 200, 'result' => 'Promo cafe berhasil ditambahkan', 'promo_cafe_id' => $promo_cafe_id]);
@@ -1113,6 +1118,14 @@ class Master extends CI_Controller {
 		}
 
 		$qty_map = $this->_parse_product_qty(isset($body['product_qty']) ? $body['product_qty'] : null);
+		$cur_promo = $this->master_model->get_promo_cafe_by_id($promo_cafe_id);
+		$eff_tipe = isset($data['ms_promo_cafe_tipe']) ? $data['ms_promo_cafe_tipe'] : ($cur_promo ? $cur_promo->ms_promo_cafe_tipe : null);
+		$eff_value = isset($data['ms_promo_cafe_value']) ? $data['ms_promo_cafe_value'] : ($cur_promo ? (int) $cur_promo->ms_promo_cafe_value : 0);
+		$paket_error = $this->master_model->get_paket_price_error($eff_tipe, $eff_value, $product_ids, $qty_map, $promo_cafe_id);
+		if ($paket_error !== null) {
+			echo json_encode(['code' => 0, 'result' => $paket_error]);
+			return;
+		}
 		$success = $this->master_model->edit_promo_cafe($promo_cafe_id, $data, $product_ids, $qty_map);
 		if ($success) {
 			echo json_encode(['code' => 200, 'result' => 'Promo cafe berhasil diubah']);

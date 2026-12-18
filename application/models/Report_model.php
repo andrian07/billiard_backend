@@ -169,11 +169,13 @@ class Report_model extends CI_Model {
     public function get_billing_report($filter) {
         $range = $this->get_business_range($filter['date_from'], $filter['date_to']);
 
-        $this->db->select('t.transaction_id, t.transaction_inv, t.transaction_date, t.transaction_start_time, t.transaction_end_time, t.transaction_sub_total, t.transaction_discount, t.transaction_tax, t.transaction_total_bill, t.transaction_table, t.transaction_table_category, t.transaction_status, t.transaction_cancelled_by, t.transaction_cancelled_at, t.transaction_payment_edited_by, t.transaction_payment_edited_at, c.customer_name, u.username, pay.payment_name, p.ms_promo_name, p.ms_promo_tipe, p.ms_promo_value', false);
+        $this->db->select('t.transaction_id, t.transaction_inv, t.transaction_date, t.transaction_start_time, t.transaction_end_time, t.transaction_sub_total, t.transaction_discount, t.transaction_tax, t.transaction_total_bill, t.transaction_table, ta.table_number, t.transaction_table_category, t.transaction_status, t.transaction_cancelled_by, t.transaction_cancelled_at, t.transaction_payment_edited_by, t.transaction_payment_edited_at, c.customer_name, u.username, pay.payment_name, p.ms_promo_name, p.ms_promo_tipe, p.ms_promo_value', false);
         $this->db->from('transaction t');
         $this->db->join('ms_customer c', 'c.customer_id = t.transaction_customer_id', 'left');
         $this->db->join('ms_user u', 'u.user_id = t.paid_by', 'left');
         $this->db->join('ms_payment pay', 'pay.payment_id = t.transaction_payment_id', 'left');
+        // transaction_table = ID internal meja; yang ditampilkan harus nomor mejanya (table_number)
+        $this->db->join('table_active ta', 'ta.table_id = t.transaction_table', 'left');
         $this->db->join('ms_promo p', 'p.ms_promo_id = t.transaction_promo_id', 'left');
         $this->db->where('t.created_at >=', $range['start']);
         $this->db->where('t.created_at <=', $range['end']);
@@ -202,7 +204,9 @@ class Report_model extends CI_Model {
                 'date' => $row->transaction_date,
                 'start_time' => $row->transaction_start_time,
                 'end_time' => $row->transaction_end_time,
-                'table' => (int) $row->transaction_table,
+                'table' => ($row->table_number !== null && preg_replace('/\D/', '', $row->table_number) !== '')
+                    ? (int) preg_replace('/\D/', '', $row->table_number)
+                    : (int) $row->transaction_table,
                 'table_category' => $row->transaction_table_category,
                 'member_name' => $row->customer_name,
                 'kasir_name' => $row->username,

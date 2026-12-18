@@ -770,6 +770,9 @@ class Billing extends CI_Controller {
                 'result' => 'Pembayaran berhasil disimpan',
                 'transaction_id' => $transaction['id'],
                 'transaction_inv' => $transaction['inv'],
+                // jam akhir yang BENAR-BENAR dipakai menghitung tagihan & disimpan - FE memakainya di nota supaya
+                // sama dengan cetak ulang (Timer overtime: jam habis Timer, bukan jam checkout)
+                'end_time' => $end_time,
                 'total_bill' => $total_bill,
                 'member_discount' => $member_discount,
                 'tax' => $tax,

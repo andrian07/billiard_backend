@@ -40,6 +40,35 @@ class billing_model extends CI_Model {
         return $this->db->get('ms_payment')->row();
     }
 
+    // transaction_table menyimpan ID internal meja (table_id), yang belum tentu sama dengan nomor meja
+    // yang dilihat kasir/pelanggan (table_number) - nota & daftar transaksi harus memakai nomornya.
+    private $table_number_cache = null;
+    private function table_number_for($table_id) {
+        if ($this->table_number_cache === null) {
+            $this->table_number_cache = array();
+            foreach ($this->db->select('table_id, table_number')->get('table_active')->result() as $r) {
+                $this->table_number_cache[(int) $r->table_id] = $r->table_number;
+            }
+        }
+        $table_id = (int) $table_id;
+        if (isset($this->table_number_cache[$table_id])) {
+            $digits = preg_replace('/\D/', '', (string) $this->table_number_cache[$table_id]);
+            if ($digits !== '') return (int) $digits;
+        }
+        return $table_id;
+    }
+
+    // promo Fix: transaction_discount berisi nilai paketnya (harga akhir), bukan potongan sungguhan -
+    // di nota/daftar transaksi tidak boleh tampil sebagai "Diskon". Hasil dicache per promo.
+    private $fix_promo_cache = array();
+    private function is_fix_promo_cached($promo_id) {
+        $promo_id = (int) $promo_id;
+        if (!isset($this->fix_promo_cache[$promo_id])) {
+            $this->fix_promo_cache[$promo_id] = $this->is_fix_promo($promo_id);
+        }
+        return $this->fix_promo_cache[$promo_id];
+    }
+
     private function map_transaction($row) {
         return array(
             'id' => (int) $row->transaction_id,
@@ -53,7 +82,7 @@ class billing_model extends CI_Model {
             'end_time' => $row->transaction_end_time,
             'duration' => $row->transaction_duration,
             'sub_total' => (int) $row->transaction_sub_total,
-            'discount' => (int) $row->transaction_discount,
+            'discount' => $this->is_fix_promo_cached($row->transaction_promo_id) ? 0 : (int) $row->transaction_discount,
             'tax' => (int) $row->transaction_tax,
             'service_charge' => isset($row->transaction_service_charge) ? (int) $row->transaction_service_charge : 0,
             'tax_percent' => isset($row->transaction_tax_percent) ? (float) $row->transaction_tax_percent : 0,
@@ -61,7 +90,7 @@ class billing_model extends CI_Model {
             'member_discount' => isset($row->transaction_member_discount) ? (int) $row->transaction_member_discount : 0,
             'total_bill' => (int) $row->transaction_total_bill,
             'rounding' => isset($row->transaction_rounding) ? (int) $row->transaction_rounding : 0,
-            'table' => (int) $row->transaction_table,
+            'table' => $this->table_number_for($row->transaction_table),
             'table_category' => isset($row->transaction_table_category) ? $row->transaction_table_category : null,
             'status' => $row->transaction_status,
             'cancelled_by' => $row->transaction_cancelled_by,

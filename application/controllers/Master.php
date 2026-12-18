@@ -1027,7 +1027,7 @@ class Master extends CI_Controller {
 			echo json_encode(['code' => 0, 'result' => 'Nama promo sudah digunakan']);
 			return;
 		}
-		$conflicts = $this->master_model->get_products_already_in_other_promo_cafe($product_ids);
+		$conflicts = $this->master_model->get_products_already_in_other_promo_cafe($product_ids, null, $tipe);
 		if (!empty($conflicts)) {
 			echo json_encode(['code' => 0, 'result' => 'Produk sudah dipakai di promo cafe aktif lain', 'product_ids' => $conflicts]);
 			return;
@@ -1100,7 +1100,12 @@ class Master extends CI_Controller {
 			return;
 		}
 		if ($product_ids !== null) {
-			$conflicts = $this->master_model->get_products_already_in_other_promo_cafe($product_ids, $promo_cafe_id);
+			$conflict_tipe = isset($data['ms_promo_cafe_tipe']) ? $data['ms_promo_cafe_tipe'] : null;
+			if ($conflict_tipe === null) {
+				$cur = $this->master_model->get_promo_cafe_by_id($promo_cafe_id);
+				$conflict_tipe = $cur ? $cur->ms_promo_cafe_tipe : null;
+			}
+			$conflicts = $this->master_model->get_products_already_in_other_promo_cafe($product_ids, $promo_cafe_id, $conflict_tipe);
 			if (!empty($conflicts)) {
 				echo json_encode(['code' => 0, 'result' => 'Produk sudah dipakai di promo cafe aktif lain', 'product_ids' => $conflicts]);
 				return;

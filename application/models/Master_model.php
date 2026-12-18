@@ -753,12 +753,17 @@ class master_model extends CI_Model {
     // product_id yang sudah dipakai promo cafe AKTIF lain (dikecualikan promo_cafe_id ini sendiri
     // kalau sedang edit) - satu produk cuma boleh ada di satu promo cafe aktif supaya harga efektifnya
     // tidak ambigu. Return array product_id yang bentrok (kosong = aman).
-    public function get_products_already_in_other_promo_cafe($product_ids, $exclude_promo_cafe_id = null) {
+    // Satu produk hanya boleh di satu promo cafe aktif, KECUALI tipe Paket: paket tidak mengubah harga per
+    // produk (diskonnya per set), jadi produk yang sama boleh ada di banyak paket dan di promo lain.
+    // $tipe = tipe promo yang sedang disimpan; Paket tidak dicek, dan promo Paket aktif tidak dianggap bentrok.
+    public function get_products_already_in_other_promo_cafe($product_ids, $exclude_promo_cafe_id = null, $tipe = null) {
         if (empty($product_ids)) return array();
+        if ($tipe === 'Paket') return array();
         $this->db->select('pcp.product_id', false);
         $this->db->from('ms_promo_cafe_product pcp');
         $this->db->join('ms_promo_cafe pc', 'pc.ms_promo_cafe_id = pcp.ms_promo_cafe_id');
         $this->db->where('pc.ms_promo_cafe_active', 'Y');
+        $this->db->where('pc.ms_promo_cafe_tipe !=', 'Paket');
         $this->db->where_in('pcp.product_id', $product_ids);
         if ($exclude_promo_cafe_id) $this->db->where('pcp.ms_promo_cafe_id !=', $exclude_promo_cafe_id);
         $rows = $this->db->get()->result();
